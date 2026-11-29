@@ -1,6 +1,8 @@
+const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const { existsSync } = require('node:fs');
 const { createServer } = require('node:http');
+const { isIP } = require('node:net');
 const { join } = require('node:path');
 const { createPostgresPool } = require('../db/postgres');
 const { createApp } = require('./app');
@@ -26,16 +28,38 @@ function readConfig() {
         throw new Error('CLASSLYAI_ORIGIN must use HTTPS in production.');
     }
 
-    return { host: production ? '0.0.0.0' : '127.0.0.1', port, origin: url.origin };
+    const trustProxy = Number(process.env.CLASSLYAI_TRUST_PROXY || 0);
+    if (!Number.isInteger(trustProxy) || trustProxy < 0 || trustProxy > 5) {
+        throw new Error('CLASSLYAI_TRUST_PROXY must be the number of reverse proxies in front of the app, from 0 to 5.');
+    }
+
+    // A tunnel on the same machine only needs 127.0.0.1; hosts behind a platform router need the default 0.0.0.0.
+    const host = process.env.CLASSLYAI_HOST || (production ? '0.0.0.0' : '127.0.0.1');
+    if (!isIP(host)) throw new Error('CLASSLYAI_HOST must be an IP address such as 127.0.0.1.');
+
+    return { host, port, origin: url.origin, trustProxy };
+}
+
+// CLASSLYAI_RUN_WORKER=1 runs the indexing worker as a child of the API, for hosts that run one process per service.
+// The worker is restarted if it exits, and stopped with the API.
+function startWorker() {
+    let child;
+    let stopping = false;
+    const launch = () => {
+        child = fork(join(__dirname, 'worker.js'), { stdio: 'inherit' });
+        child.on('exit', () => { if (!stopping) setTimeout(launch, 5000).unref(); });
+    };
+    launch();
+    return () => { stopping = true; child.kill('SIGTERM'); };
 }
 
 async function main() {
-    const { host, port, origin } = readConfig();
+    const { host, port, origin, trustProxy } = readConfig();
     const pool = createPostgresPool();
     pool.on('error', error => console.error('ClasslyAI PostgreSQL connection failed.', error.code ?? error.name));
     const clientBuild = join(__dirname, '../../client/dist');
     const clientDirectory = existsSync(join(clientBuild, 'index.html')) ? clientBuild : undefined;
-    const server = createServer(createApp({ pool, origin, clientDirectory }));
+    const server = createServer(createApp({ pool, origin, clientDirectory, trustProxy }));
 
     try {
         await pool.query('SELECT 1 FROM classlyai.lesson_progress LIMIT 1');
@@ -46,9 +70,12 @@ async function main() {
         throw error;
     }
 
+    const stopWorker = process.env.CLASSLYAI_RUN_WORKER === '1' ? startWorker() : () => {};
+
     function shutdown() {
         process.off('SIGINT', shutdown);
         process.off('SIGTERM', shutdown);
+        stopWorker();
         server.close(() => {
             pool.end().catch(() => {
                 console.error('ClasslyAI PostgreSQL pool could not close.');

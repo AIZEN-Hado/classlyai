@@ -4,7 +4,13 @@ const { loadQuiz } = require('./practice-quizzes');
 const { loadNotes } = require('./lesson-notes');
 const { createQuizResultPdf } = require('./quiz-result-pdf');
 
-const courseColumns = 'course.id, course.slug, course.title, course.summary, membership.role';
+// isOwner mirrors ownerOf in course-admin.js: the earliest instructor owns the course.
+const courseColumns = `course.id, course.slug, course.title, course.summary, membership.role,
+    (membership.role = 'instructor' AND membership.user_id = (
+        SELECT owner.user_id FROM classlyai.course_memberships AS owner
+        WHERE owner.course_id = course.id AND owner.role = 'instructor' AND owner.revoked_at IS NULL
+        ORDER BY owner.created_at, owner.user_id LIMIT 1
+    )) AS "isOwner"`;
 const activeMembership = `
     JOIN classlyai.course_memberships AS membership ON membership.course_id = course.id
         AND membership.user_id = $1 AND membership.revoked_at IS NULL
@@ -38,7 +44,9 @@ function createCoursesRouter(pool) {
 
     router.get('/', async (req, res) => {
         const { rows: courses } = await pool.query(`
-            SELECT ${courseColumns}, reading.resume
+            SELECT ${courseColumns}, reading.resume,
+                (SELECT count(*)::int FROM classlyai.announcements AS announcement
+                    WHERE announcement.course_id = course.id AND announcement.created_at > membership.announcements_seen_at) AS "unreadAnnouncements"
             FROM classlyai.courses AS course
             ${activeMembership}
             LEFT JOIN LATERAL (

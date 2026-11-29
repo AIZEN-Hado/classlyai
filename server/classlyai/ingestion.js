@@ -146,7 +146,8 @@ async function finalizeJob(pool, job, fingerprint, chunks) {
             `, [job.revision_id, fingerprint, JSON.stringify(chunks)]);
         }
 
-        await client.query(`
+        const { rows: [before] } = await client.query('SELECT active_revision_id FROM classlyai.lessons WHERE id = $1', [job.lesson_id]);
+        const activated = await client.query(`
             WITH publishable AS (
                 UPDATE classlyai.lesson_revisions AS revision
                 SET published_at = COALESCE(revision.published_at, now())
@@ -159,6 +160,16 @@ async function finalizeJob(pool, job, fingerprint, chunks) {
             SET active_revision_id = publishable.id
             FROM publishable WHERE lesson.id = $1
         `, [job.lesson_id, job.revision_id]);
+        if (activated.rowCount && !before.active_revision_id) {
+            // The first time a lesson goes live, tell the course.
+            await client.query(`
+                INSERT INTO classlyai.announcements (course_id, author_id, lesson_id, kind, body)
+                SELECT lesson.course_id, revision.authored_by, lesson.id, 'lesson-published', 'New lesson: ' || revision.title
+                FROM classlyai.lessons AS lesson
+                JOIN classlyai.lesson_revisions AS revision ON revision.id = $2
+                WHERE lesson.id = $1
+            `, [job.lesson_id, job.revision_id]);
+        }
         await client.query('COMMIT');
         return true;
     } catch (error) {

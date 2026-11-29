@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { request, useResource } from './api.js'
 import { ResourceFeedback } from './components.jsx'
+import OrbLoader from './OrbLoader.jsx'
 
 export default function ShortAnswerPractice({ path, revisionId }) {
   const resource = useResource(path)
@@ -43,6 +44,7 @@ export default function ShortAnswerPractice({ path, revisionId }) {
           <button className="secondary-button" type="submit" disabled={pending}>{pending ? 'Checking answer…' : 'Check answer'}</button>
           <p role="status">{result && `Tentative mark · ${result.score} of ${result.maxScore}`}</p>
         </div>
+        {pending && <div className="loading-state" role="status"><OrbLoader size={44} /><span>Checking your answer with the local model. This can take up to a minute.</span></div>}
         {error && <p className="form-error" role="alert">{error}</p>}
         {result && (
           <ul className="short-answer-marks" aria-label="Tentative rubric marks">

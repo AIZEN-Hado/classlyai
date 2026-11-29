@@ -1,6 +1,15 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { validateAnnouncement } = require('./announcements');
 const { joinCode, slugify, validateCourse } = require('./course-admin');
+
+test('announcements are trimmed and bounded', () => {
+    assert.equal(validateAnnouncement({ body: '  Quiz on Friday.  ' }), 'Quiz on Friday.');
+    assert.equal(validateAnnouncement({ body: 'x'.repeat(1000) }).length, 1000);
+    for (const bad of [{ body: '   ' }, { body: 'x'.repeat(1001) }, { body: 'bad\0text' }, { body: 7 }, {}, null, undefined]) {
+        assert.equal(validateAnnouncement(bad), null);
+    }
+});
 
 const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 

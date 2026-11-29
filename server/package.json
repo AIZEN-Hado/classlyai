@@ -14,7 +14,8 @@
     "test:classlyai": "node --test 'classlyai/**/*.test.js'",
     "eval:classlyai": "node --env-file-if-exists=.env classlyai/eval/run.js",
     "eval:models": "node classlyai/eval/models.js",
-    "export:labels": "node --env-file-if-exists=.env classlyai/ml/export-labels.js"
+    "export:labels": "node --env-file-if-exists=.env classlyai/ml/export-labels.js",
+    "user:reset-password": "node --env-file-if-exists=.env db/reset-password.js"
   },
   "keywords": [],
   "author": "",

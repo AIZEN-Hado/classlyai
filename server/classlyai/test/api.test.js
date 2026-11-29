@@ -19,12 +19,17 @@ describe('ClasslyAI API on PostgreSQL', { skip: !adminUrl }, () => {
     const passwords = Object.fromEntries(users.map(user => [user.passwordVariable, randomBytes(18).toString('hex')]));
     const origin = 'https://classlyai.example';
     let admin;
+    const outbox = [];
+    const mailer = { async send(message) { outbox.push(message); return { delivered: false }; } };
+    const generousLimits = { login: 1000, register: 1000, forgot: 1000, links: 1000, resend: 1000 };
+    const creatorsBefore = process.env.CLASSLYAI_COURSE_CREATORS;
     let createdDatabase = false;
     let pool;
     let server;
     let base;
 
     before(async () => {
+        process.env.CLASSLYAI_COURSE_CREATORS = 'creator@classlyai.example';
         const url = new URL(adminUrl);
         admin = new Client({ connectionString: url.toString(), connectionTimeoutMillis: 5000 });
         await admin.connect();
@@ -38,13 +43,15 @@ describe('ClasslyAI API on PostgreSQL', { skip: !adminUrl }, () => {
             execFileSync(process.execPath, [join(__dirname, '../../db', script)], { env, timeout: 15_000 });
         }
         pool = new Pool({ connectionString });
-        server = createServer(createApp({ pool, origin }));
+        server = createServer(createApp({ pool, origin, mailer, limits: generousLimits }));
         server.listen(0, '127.0.0.1');
         await once(server, 'listening');
         base = `http://127.0.0.1:${server.address().port}`;
     });
 
     after(async () => {
+        if (creatorsBefore === undefined) delete process.env.CLASSLYAI_COURSE_CREATORS;
+        else process.env.CLASSLYAI_COURSE_CREATORS = creatorsBefore;
         try {
             if (server?.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
             await pool?.end();
@@ -291,7 +298,9 @@ describe('ClasslyAI API on PostgreSQL', { skip: !adminUrl }, () => {
         assert.equal((await processNextJob(pool, provider)).state, 'ready');
         const publishedLesson = (await request(lessonPath, 200, { cookie: studentCookie })).data.lesson;
         assert.equal(publishedLesson.revisionId, revisionId);
-        assert.equal(publishedLesson.quiz, null);
+        // A draft inherits the quiz of the revision it was started from, so the published revision keeps it.
+        assert.deepEqual(publishedLesson.quiz.questions.map(question => question.prompt), backend.lesson.quiz.map(question => question.prompt));
+        assert.equal(publishedLesson.quiz.score, null);
         const quizPath = `${lessonPath}/quiz`;
         const staleQuizBody = { revisionId: backend.lesson.revisionId, answers: [0, 1] };
         await request(quizPath, 404, { cookie: studentCookie, body: staleQuizBody });
@@ -324,5 +333,196 @@ describe('ClasslyAI API on PostgreSQL', { skip: !adminUrl }, () => {
         await request(coursePath, 404, { cookie: studentCookie });
         await request(`${coursePath}/tutor`, 404, { cookie: studentCookie, body: question });
         assert.equal((await request('/api/courses', 200, { cookie: otherCookie })).data.courses[0].slug, search.slug);
+    });
+
+    const accountPassword = 'a long enough test password';
+    const resetPassword = 'a different test password';
+    const linkToken = (to, kind) => outbox.filter(message => message.to === to && message.text.includes(`/${kind}?token=`)).at(-1)?.text.match(/token=([A-Za-z0-9_-]{43})/)?.[1];
+
+    async function register(email, displayName) {
+        const { cookie, data } = await request('/api/auth/register', 201, { body: { email, password: accountPassword, displayName } });
+        return { cookie: cookie.split(';')[0], user: data.user };
+    }
+
+    it('confirms an address before an approved one may create courses, and resets passwords with one-use links', async () => {
+        const creator = 'creator@classlyai.example';
+        const first = await register(creator, 'Course Creator');
+        assert.deepEqual([first.user.emailVerified, first.user.canCreateCourses], [false, false]);
+        await request('/api/auth/register', 409, { body: { email: creator, password: accountPassword, displayName: 'Again' } });
+        await request('/api/auth/register', 400, { body: { email: 'weak@classlyai.example', password: 'short', displayName: 'Weak' } });
+        const early = await request('/api/courses', 403, { cookie: first.cookie, body: { title: 'Too early', summary: 'Not confirmed yet.' } });
+        assert.match(early.data.message, /Confirm your email/);
+
+        const token = linkToken(creator, 'verify-email');
+        assert.ok(token);
+        assert.equal((await pool.query('SELECT 1 FROM classlyai.auth_tokens WHERE token_hash = $1', [token])).rowCount, 0, 'only the hash is stored');
+        await request('/api/auth/verify-email', 400, { body: { token: 'x'.repeat(43) } });
+        await request('/api/auth/verify-email', 400, { body: { token: 'short' } });
+        await request('/api/auth/verify-email', 200, { body: { token } });
+        await request('/api/auth/verify-email', 400, { body: { token } });
+        const me = (await request('/api/auth/me', 200, { cookie: first.cookie })).data.user;
+        assert.deepEqual([me.emailVerified, me.canCreateCourses], [true, true]);
+        await request('/api/courses', 201, { cookie: first.cookie, body: { title: 'Approved course', summary: 'Made by a listed, confirmed address.' } });
+
+        const other = await register('other@classlyai.example', 'Other Person');
+        await request('/api/auth/verify-email', 200, { body: { token: linkToken('other@classlyai.example', 'verify-email') } });
+        const refused = await request('/api/courses', 403, { cookie: other.cookie, body: { title: 'Not allowed', summary: 'Confirmed but not listed.' } });
+        assert.match(refused.data.message, /approved instructors/);
+
+        const pending = await register('pending@classlyai.example', 'Pending Person');
+        const firstLink = linkToken('pending@classlyai.example', 'verify-email');
+        assert.equal((await request('/api/auth/resend-verification', 200, { cookie: pending.cookie, method: 'POST', body: {} })).data.sent, true);
+        const secondLink = linkToken('pending@classlyai.example', 'verify-email');
+        assert.notEqual(firstLink, secondLink);
+        await request('/api/auth/verify-email', 400, { body: { token: firstLink } });
+        await pool.query("UPDATE classlyai.auth_tokens SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day' WHERE token_hash = $1", [createHash('sha256').update(secondLink).digest('hex')]);
+        await request('/api/auth/verify-email', 400, { body: { token: secondLink } });
+        assert.equal((await request('/api/auth/resend-verification', 200, { cookie: other.cookie, method: 'POST', body: {} })).data.alreadyVerified, true);
+
+        const unknown = await request('/api/auth/forgot-password', 200, { body: { email: 'nobody@classlyai.example' } });
+        const known = await request('/api/auth/forgot-password', 200, { body: { email: creator } });
+        assert.equal(known.data.message, unknown.data.message);
+        assert.equal(linkToken('nobody@classlyai.example', 'reset-password'), undefined);
+        const reset = linkToken(creator, 'reset-password');
+        assert.ok(reset);
+        await request('/api/auth/reset-password', 400, { body: { token: reset, password: 'short' } });
+        await request('/api/auth/reset-password', 200, { body: { token: reset, password: resetPassword } });
+        await request('/api/auth/reset-password', 400, { body: { token: reset, password: accountPassword } });
+        await request('/api/auth/me', 401, { cookie: first.cookie });
+        await request('/api/auth/login', 401, { body: { email: creator, password: accountPassword } });
+        await request('/api/auth/login', 200, { body: { email: creator, password: resetPassword } });
+    });
+
+    it('runs a course: join codes, announcements with unread counts, a lesson notice, and co-teachers', async () => {
+        const creator = 'creator@classlyai.example';
+        const owner = (await request('/api/auth/login', 200, { body: { email: creator, password: resetPassword } })).cookie.split(';')[0];
+        const ownerId = (await request('/api/auth/me', 200, { cookie: owner })).data.user.id;
+        const { course } = (await request('/api/courses', 201, { cookie: owner, body: { title: 'Roles course', summary: 'Who may teach.' } })).data;
+        const coursePath = `/api/courses/${course.slug}`;
+        assert.match(course.joinCode, /^[A-HJ-NP-Z2-9]{8}$/);
+
+        const learner = await register('learner@classlyai.example', 'Learner Person');
+        await request('/api/auth/verify-email', 200, { body: { token: linkToken('learner@classlyai.example', 'verify-email') } });
+        const unconfirmed = await register('unconfirmed@classlyai.example', 'Unconfirmed Person');
+        await request('/api/courses/join', 400, { cookie: learner.cookie, body: { code: 'bad' } });
+        await request('/api/courses/join', 404, { cookie: learner.cookie, body: { code: 'AAAAAAAA' } });
+        await request('/api/courses/join', 201, { cookie: learner.cookie, body: { code: course.joinCode } });
+        assert.equal((await request('/api/courses/join', 200, { cookie: learner.cookie, body: { code: course.joinCode } })).data.alreadyMember, true);
+        await request('/api/courses/join', 201, { cookie: unconfirmed.cookie, body: { code: course.joinCode } });
+
+        await request(`${coursePath}/members`, 404, { cookie: learner.cookie });
+        const people = (await request(`${coursePath}/members`, 200, { cookie: owner })).data;
+        assert.equal(people.youAreOwner, true);
+        assert.equal(people.members.find(member => member.id === ownerId).isOwner, true);
+
+        // Announcements: instructors post, members read, unread clears once seen.
+        const announcements = `${coursePath}/announcements`;
+        const readAnnouncements = async cookie => (await request(announcements, 200, { cookie })).data;
+        await request(announcements, 403, { cookie: learner.cookie, body: { body: 'Students cannot post.' } });
+        await request(announcements, 400, { cookie: owner, body: { body: '   ' } });
+        const posted = (await request(announcements, 201, { cookie: owner, body: { body: 'Quiz on Friday.' } })).data.announcement;
+        assert.equal((await readAnnouncements(learner.cookie)).unread, 1);
+        const listed = (await request('/api/courses', 200, { cookie: learner.cookie })).data.courses.find(entry => entry.slug === course.slug);
+        assert.equal(listed.unreadAnnouncements, 1);
+        await request(`${announcements}/seen`, 200, { cookie: learner.cookie, method: 'POST', body: {} });
+        assert.equal((await readAnnouncements(learner.cookie)).unread, 0);
+
+        // The first publication of a lesson posts a notice; a later revision does not.
+        const provider = createEmbeddingProvider();
+        const { lesson } = (await request(`${coursePath}/lessons`, 201, { cookie: owner, body: { title: 'First lesson' } })).data;
+        const lessonPath = `${coursePath}/lessons/${lesson.slug}`;
+        const publish = async markdown => {
+            const draft = await request(`${lessonPath}/draft`, 200, { cookie: owner, body: { title: 'First lesson', markdown } });
+            await request(`${lessonPath}/publish`, 200, { cookie: owner, body: { revisionId: draft.data.lesson.revisionId } });
+            assert.equal((await processNextJob(pool, provider)).state, 'ready');
+        };
+        await publish('## Queues\n\nA queue hands each job to one worker.');
+        const afterFirst = await readAnnouncements(learner.cookie);
+        const notice = afterFirst.announcements.find(entry => entry.kind === 'lesson-published');
+        assert.equal(afterFirst.unread, 1);
+        assert.deepEqual([notice.body, notice.lessonSlug], ['New lesson: First lesson', lesson.slug]);
+        await publish('## Queues\n\nA queue hands each job to exactly one worker.');
+        assert.equal((await readAnnouncements(learner.cookie)).announcements.filter(entry => entry.kind === 'lesson-published').length, 1);
+        await request(`${announcements}/${posted.id}`, 403, { cookie: learner.cookie, method: 'DELETE' });
+        await request(`${announcements}/${posted.id}`, 200, { cookie: owner, method: 'DELETE' });
+
+        // Co-teachers: the owner promotes; a co-teacher teaches but cannot change roles or delete the course.
+        const setRole = (cookie, id, role, status) => request(`${coursePath}/members/${id}/role`, status, { cookie, method: 'PUT', body: { role } });
+        await setRole(owner, learner.user.id, 'admin', 400);
+        await setRole(owner, ownerId, 'student', 400);
+        await setRole(owner, unconfirmed.user.id, 'instructor', 409);
+        await setRole(owner, '00000000-0000-4000-8000-000000000000', 'instructor', 404);
+        await setRole(owner, learner.user.id, 'instructor', 200);
+        assert.equal((await request(`${coursePath}/members`, 200, { cookie: learner.cookie })).data.youAreOwner, false);
+        const taught = (await request('/api/courses', 200, { cookie: learner.cookie })).data.courses.find(entry => entry.slug === course.slug);
+        assert.deepEqual([taught.role, taught.isOwner], ['instructor', false]);
+        await request(announcements, 201, { cookie: learner.cookie, body: { body: 'Posted by a co-teacher.' } });
+        await setRole(learner.cookie, unconfirmed.user.id, 'instructor', 403);
+        await setRole(learner.cookie, ownerId, 'student', 403);
+        const refusedDelete = await request(coursePath, 403, { cookie: learner.cookie, method: 'DELETE', body: { confirm: 'Roles course' } });
+        assert.match(refusedDelete.data.message, /owner/);
+        await request(`${coursePath}/members/${learner.user.id}`, 404, { cookie: owner, method: 'DELETE' });
+        await setRole(owner, learner.user.id, 'student', 200);
+        await request(`${coursePath}/members`, 404, { cookie: learner.cookie });
+        await request(coursePath, 400, { cookie: owner, method: 'DELETE', body: { confirm: 'wrong title' } });
+        await request(coursePath, 200, { cookie: owner, method: 'DELETE', body: { confirm: 'Roles course' } });
+        await request(coursePath, 404, { cookie: owner });
+    });
+
+    it('works as an ordinary sign-up app when email is off: no confirmation, open course creation, no reset by email', async () => {
+        const before = process.env.CLASSLYAI_COURSE_CREATORS;
+        delete process.env.CLASSLYAI_COURSE_CREATORS;
+        const app = createServer(createApp({ pool, origin, mailer: { provider: 'log', enabled: false, async send() { throw new Error('nothing is sent'); } }, limits: generousLimits }));
+        app.listen(0, '127.0.0.1');
+        await once(app, 'listening');
+        const call = async (path, status, { cookie, body, method = body ? 'POST' : 'GET' } = {}) => {
+            const response = await fetch(`http://127.0.0.1:${app.address().port}${path}`, {
+                method,
+                headers: { origin, ...(cookie && { cookie }), ...(body && { 'content-type': 'application/json' }) },
+                body: body && JSON.stringify(body)
+            });
+            assert.equal(response.status, status, `${method} ${path}`);
+            return { cookie: response.headers.get('set-cookie')?.split(';')[0], data: await response.json() };
+        };
+        try {
+            assert.equal((await call('/api/config', 200)).data.emailEnabled, false);
+            const teacher = await call('/api/auth/register', 201, { body: { email: 'teacher@classlyai.example', password: accountPassword, displayName: 'Open Teacher' } });
+            const student = await call('/api/auth/register', 201, { body: { email: 'student@classlyai.example', password: accountPassword, displayName: 'Open Student' } });
+            assert.deepEqual([teacher.data.user.emailVerified, teacher.data.user.confirmationRequired, teacher.data.user.canCreateCourses], [false, false, true]);
+            const { course } = (await call('/api/courses', 201, { cookie: teacher.cookie, body: { title: 'Open course', summary: 'Anyone may teach.' } })).data;
+            await call('/api/courses/join', 201, { cookie: student.cookie, body: { code: course.joinCode } });
+            // Nobody can confirm an address here, so promotion does not ask for one.
+            await call(`/api/courses/${course.slug}/members/${student.data.user.id}/role`, 200, { cookie: teacher.cookie, method: 'PUT', body: { role: 'instructor' } });
+            assert.match((await call('/api/auth/forgot-password', 503, { body: { email: 'teacher@classlyai.example' } })).data.message, /Email is not set up/);
+            await call('/api/auth/resend-verification', 503, { cookie: student.cookie, method: 'POST', body: {} });
+            await call(`/api/courses/${course.slug}`, 200, { cookie: teacher.cookie, method: 'DELETE', body: { confirm: 'Open course' } });
+        } finally {
+            if (before === undefined) delete process.env.CLASSLYAI_COURSE_CREATORS;
+            else process.env.CLASSLYAI_COURSE_CREATORS = before;
+            app.closeAllConnections();
+            await new Promise(resolve => app.close(resolve));
+        }
+    });
+
+    it('limits repeated requests per address and counts addresses behind a proxy separately', async () => {
+        async function ask(extra, limits, forwarded) {
+            const app = createServer(createApp({ pool, origin, mailer, limits, ...extra }));
+            app.listen(0, '127.0.0.1');
+            await once(app, 'listening');
+            const post = address => fetch(`http://127.0.0.1:${app.address().port}/api/auth/forgot-password`, {
+                method: 'POST',
+                headers: { origin, 'content-type': 'application/json', ...(address && { 'x-forwarded-for': address }) },
+                body: JSON.stringify({ email: 'nobody@classlyai.example' })
+            }).then(response => response.status);
+            try {
+                return await forwarded(post);
+            } finally {
+                app.closeAllConnections();
+                await new Promise(resolve => app.close(resolve));
+            }
+        }
+        assert.deepEqual(await ask({}, { forgot: 2 }, async post => [await post(), await post(), await post()]), [200, 200, 429]);
+        // Behind one proxy, the forwarded address is the visitor; two visitors do not share a budget.
+        assert.deepEqual(await ask({ trustProxy: 1 }, { forgot: 1 }, async post => [await post('203.0.113.1'), await post('203.0.113.1'), await post('203.0.113.2')]), [200, 429, 200]);
     });
 });

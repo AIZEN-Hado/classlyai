@@ -1,10 +1,14 @@
 const { randomInt } = require('node:crypto');
 const { Router } = require('express');
 const { rateLimit } = require('express-rate-limit');
+const { courses: demoCourses } = require('../db/demo-classroom');
 
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no I, O, 0 or 1
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const maxLessons = 50;
+
+const protectedCourses = new Set(demoCourses.map(course => course.id));
+const protectedLessons = new Set(demoCourses.map(course => course.lesson.id));
 
 const joinCode = () => Array.from({ length: 8 }, () => alphabet[randomInt(alphabet.length)]).join('');
 
@@ -23,13 +27,21 @@ function validateCourse(body) {
 
 const uniqueViolation = error => error.code === '23505';
 
-function createCourseAdminRouter(pool) {
+function createCourseAdminRouter(pool, { confirmationRequired = true } = {}) {
     const router = Router();
     const createLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 20, keyGenerator: req => req.user.id, standardHeaders: 'draft-8', legacyHeaders: false, message: { message: 'You have created several courses recently. Try again later.' } });
     const joinLimit = rateLimit({ windowMs: 10 * 60 * 1000, limit: 20, keyGenerator: req => req.user.id, standardHeaders: 'draft-8', legacyHeaders: false, message: { message: 'Too many attempts. Try again in a few minutes.' } });
 
     router.param('courseSlug', (_req, res, next, slug) => (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug) ? next() : res.status(404).json({ message: 'Course not found.' })));
+    router.param('lessonSlug', (_req, res, next, slug) => (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug) ? next() : res.status(404).json({ message: 'Lesson not found.' })));
     router.param('userId', (_req, res, next, id) => (uuidPattern.test(id) ? next() : res.status(404).json({ message: 'Member not found.' })));
+
+    // The owner is the earliest instructor. Co-teachers can teach but cannot change roles or delete the course.
+    const ownerOf = async (db, courseId) => (await db.query(`
+        SELECT user_id AS "userId" FROM classlyai.course_memberships
+        WHERE course_id = $1 AND role = 'instructor' AND revoked_at IS NULL
+        ORDER BY created_at, user_id LIMIT 1
+    `, [courseId])).rows[0]?.userId;
 
     async function instructorOf(req, res, next) {
         const { rows: [row] } = await pool.query(`
@@ -45,6 +57,11 @@ function createCourseAdminRouter(pool) {
     }
 
     router.post('/', createLimit, async (req, res) => {
+        if (!req.user.canCreateCourses) {
+            return res.status(403).json({ message: req.user.confirmationRequired && !req.user.emailVerified
+                ? 'Confirm your email address first. Use the link we sent, or ask for a new one.'
+                : 'Course creation is limited to approved instructors. Ask the administrator to add your email address.' });
+        }
         const input = validateCourse(req.body);
         if (!input) return res.status(400).json({ message: 'Enter a title up to 120 characters and a summary up to 300.' });
 
@@ -101,7 +118,49 @@ function createCourseAdminRouter(pool) {
             ORDER BY (membership.role = 'instructor') DESC, membership.created_at
         `, [req.course.courseId]);
         const { rows: [{ joinCode: code }] } = await pool.query('SELECT join_code AS "joinCode" FROM classlyai.courses WHERE id = $1', [req.course.courseId]);
-        res.json({ joinCode: code, members });
+        const owner = await ownerOf(pool, req.course.courseId);
+        res.json({ joinCode: code, youAreOwner: owner === req.user.id, members: members.map(member => ({ ...member, isOwner: member.id === owner })) });
+    });
+
+    router.put('/:courseSlug/members/:userId/role', instructorOf, async (req, res) => {
+        const role = req.body?.role;
+        if (role !== 'instructor' && role !== 'student') return res.status(400).json({ message: 'Choose instructor or student.' });
+        const client = await pool.connect();
+        try {
+            await client.query('BEGIN');
+            // Serialise role changes for this course so the owner check and the update see the same rows.
+            await client.query('SELECT 1 FROM classlyai.courses WHERE id = $1 FOR UPDATE', [req.course.courseId]);
+            if (await ownerOf(client, req.course.courseId) !== req.user.id) {
+                await client.query('ROLLBACK');
+                return res.status(403).json({ message: 'Only the course owner can change roles.' });
+            }
+            if (req.params.userId === req.user.id) {
+                await client.query('ROLLBACK');
+                return res.status(400).json({ message: 'The owner keeps the instructor role.' });
+            }
+            const { rows: [target] } = await client.query(`
+                SELECT account.display_name AS "displayName", account.email_verified_at AS "verifiedAt"
+                FROM classlyai.course_memberships AS membership
+                JOIN classlyai.users AS account ON account.id = membership.user_id
+                WHERE membership.course_id = $1 AND membership.user_id = $2 AND membership.revoked_at IS NULL
+            `, [req.course.courseId, req.params.userId]);
+            if (!target) {
+                await client.query('ROLLBACK');
+                return res.status(404).json({ message: 'Member not found in this course.' });
+            }
+            if (role === 'instructor' && confirmationRequired && !target.verifiedAt) {
+                await client.query('ROLLBACK');
+                return res.status(409).json({ message: `${target.displayName} has not confirmed their email address yet.` });
+            }
+            await client.query('UPDATE classlyai.course_memberships SET role = $3 WHERE course_id = $1 AND user_id = $2', [req.course.courseId, req.params.userId, role]);
+            await client.query('COMMIT');
+            res.json({ role });
+        } catch (error) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw error;
+        } finally {
+            client.release();
+        }
     });
 
     router.post('/:courseSlug/join-code', instructorOf, async (req, res) => {
@@ -123,6 +182,63 @@ function createCourseAdminRouter(pool) {
         `, [req.course.courseId, req.params.userId]);
         if (!rowCount) return res.status(404).json({ message: 'Student not found in this course.' });
         res.json({ removed: true });
+    });
+
+    router.get('/:courseSlug/progress', instructorOf, async (req, res) => {
+        const { rows } = await pool.query(`
+            WITH published AS (
+                SELECT lesson.id FROM classlyai.lessons AS lesson
+                JOIN classlyai.lesson_revisions AS revision ON revision.id = lesson.active_revision_id
+                    AND revision.published_at IS NOT NULL AND revision.withdrawn_at IS NULL
+                WHERE lesson.course_id = $1
+            ), quiz AS (
+                SELECT result.student_id, sum(result.score)::int AS earned,
+                    sum((SELECT count(*) FROM classlyai.quiz_questions AS question WHERE question.revision_id = result.revision_id))::int AS possible
+                FROM classlyai.quiz_results AS result WHERE result.course_id = $1 GROUP BY result.student_id
+            ), marks AS (
+                SELECT submission.student_id, count(DISTINCT submission.id)::int AS submitted,
+                    count(*) FILTER (WHERE CASE WHEN submission.reviewed_at IS NOT NULL THEN mark.final_awarded ELSE mark.auto_awarded END)::int AS earned,
+                    count(*)::int AS possible
+                FROM classlyai.submissions AS submission
+                JOIN classlyai.submission_marks AS mark ON mark.submission_id = submission.id
+                WHERE submission.course_id = $1 GROUP BY submission.student_id
+            )
+            SELECT account.id, account.display_name AS "displayName", account.email,
+                (SELECT count(*)::int FROM published) AS "lessonsTotal",
+                (SELECT count(*)::int FROM classlyai.lesson_progress AS progress JOIN published ON published.id = progress.lesson_id
+                    WHERE progress.course_id = $1 AND progress.student_id = account.id AND progress.completed_at IS NOT NULL) AS "lessonsCompleted",
+                (SELECT max(progress.last_viewed_at) FROM classlyai.lesson_progress AS progress
+                    WHERE progress.course_id = $1 AND progress.student_id = account.id) AS "lastActive",
+                quiz.earned AS "quizEarned", quiz.possible AS "quizPossible",
+                (SELECT count(*)::int FROM classlyai.assignments WHERE course_id = $1) AS "assignmentsTotal",
+                COALESCE(marks.submitted, 0) AS "assignmentsSubmitted", marks.earned AS "pointsEarned", marks.possible AS "pointsPossible"
+            FROM classlyai.course_memberships AS membership
+            JOIN classlyai.users AS account ON account.id = membership.user_id
+            LEFT JOIN quiz ON quiz.student_id = account.id
+            LEFT JOIN marks ON marks.student_id = account.id
+            WHERE membership.course_id = $1 AND membership.role = 'student' AND membership.revoked_at IS NULL
+            ORDER BY account.display_name, account.id
+        `, [req.course.courseId]);
+        res.json({ students: rows });
+    });
+
+    // The seeded demo is protected so a click cannot remove it.
+    router.delete('/:courseSlug', instructorOf, async (req, res) => {
+        if (protectedCourses.has(req.course.courseId)) return res.status(403).json({ message: 'The seeded demo courses cannot be deleted.' });
+        if (await ownerOf(pool, req.course.courseId) !== req.user.id) return res.status(403).json({ message: 'Only the course owner can delete the course.' });
+        if (typeof req.body?.confirm !== 'string' || req.body.confirm.trim() !== req.course.title) {
+            return res.status(400).json({ message: 'Type the course title exactly to confirm.' });
+        }
+        await pool.query('DELETE FROM classlyai.courses WHERE id = $1', [req.course.courseId]);
+        res.json({ deleted: true });
+    });
+
+    router.delete('/:courseSlug/lessons/:lessonSlug', instructorOf, async (req, res) => {
+        const { rows: [lesson] } = await pool.query('SELECT id FROM classlyai.lessons WHERE course_id = $1 AND slug = $2', [req.course.courseId, req.params.lessonSlug]);
+        if (!lesson) return res.status(404).json({ message: 'Lesson not found.' });
+        if (protectedLessons.has(lesson.id)) return res.status(403).json({ message: 'The seeded demo lessons cannot be deleted.' });
+        await pool.query('DELETE FROM classlyai.lessons WHERE id = $1', [lesson.id]);
+        res.json({ deleted: true });
     });
 
     router.post('/:courseSlug/lessons', instructorOf, async (req, res) => {

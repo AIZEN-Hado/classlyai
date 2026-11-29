@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { courses } = require('../../db/demo-classroom');
 const { validateQuestions } = require('../practice-quizzes');
-const { acceptable, candidates, generateQuiz, parseDraft } = require('./quiz-generator');
+const { acceptable, candidates, chat, generateQuiz, parseDraft } = require('./quiz-generator');
 
 const [{ lesson }] = courses;
 
@@ -45,4 +45,11 @@ test('generated questions are grounded, well-formed and pass instructor validati
 test('ungrounded model output yields no questions', async () => {
     const generate = async () => JSON.stringify({ question: 'What colour is the sky today?', answer: 'blue', distractors: ['red', 'green'] });
     assert.deepEqual(await generateQuiz(lesson.markdown, { generate }), []);
+});
+
+test('CLASSLYAI_DRAFTING=off refuses before loading the model, with a 503', async t => {
+    const before = process.env.CLASSLYAI_DRAFTING;
+    t.after(() => { if (before === undefined) delete process.env.CLASSLYAI_DRAFTING; else process.env.CLASSLYAI_DRAFTING = before; });
+    process.env.CLASSLYAI_DRAFTING = 'off';
+    await assert.rejects(chat([{ role: 'user', content: 'hello' }], 4), error => error.status === 503 && /turned off/.test(error.message));
 });

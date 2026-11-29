@@ -11,7 +11,7 @@ This is one project: the original Classly learning platform, being rebuilt as an
 | ClasslyAI app, the active product | `server/classlyai`, `client/src/classlyai`, `client/index.html` | Evidence-backed tutor, saved chats, quiz builder, study notes, assignments, progress, PDF results |
 | Neural models and their data | `server/classlyai/ml` (training, serving, evaluation, labelled-example export) | Fine-tuned grader and tutor reranker, local quiz and notes drafting, local answer checker. See its [README](server/classlyai/ml/README.md) |
 | Database | `server/db` (numbered SQL migrations 001–010, seed) | PostgreSQL on Neon; applied migrations are never edited |
-| Original Classly (MongoDB) | `server/{controllers,models,routes,services,middleware,config,utils}`, `server/index.js`, `client/src/{pages,components,context,api,lib,utils,config}`, `client/legacy.html` | Kept as is and reachable at `/legacy.html` in development. Ported to ClasslyAI: quizzes, AI drafting, tutor chats, assignments, registration, course creation and join codes. Not yet ported: marketplace, coupons, reviews, payouts, notifications, broadcasts, course analytics, co-teachers |
+| Original Classly (MongoDB) | `server/{controllers,models,routes,services,middleware,config,utils}`, `server/index.js`, `client/src/{pages,components,context,api,lib,utils,config}`, `client/legacy.html` | Kept as is and reachable at `/legacy.html` in development. Ported to ClasslyAI: quizzes, AI drafting, tutor chats, assignments, registration with email confirmation and password reset, an approved-creators list, course creation and join codes, instructor progress, announcements, co-teachers. Not yet ported: marketplace, coupons, reviews, payouts, notifications, course analytics |
 
 Two folders are easy to confuse: `server/models` holds the original app's Mongoose schemas, and `server/classlyai/ml` holds the neural-network code. Nothing in ClasslyAI imports the original app, and the original imports nothing from ClasslyAI.
 
@@ -52,7 +52,7 @@ On the local fixture with 12 passages across two courses, all three strategies r
 
 Set `CLASSLYAI_TEST_DATABASE_URL` to an isolated PostgreSQL server where the role can create databases, then run `npm run test:classlyai --prefix server`. The suite creates and cleans up its own test database. GitHub Actions is configured to test both standard PostgreSQL and PostgreSQL with pgvector. The native pgvector fixture passed all six tests locally. On Neon PostgreSQL 18.7 with pgvector 0.8.7, the fixture benchmark found all nine expected citations, abstained on all three unsupported questions, and passed both isolation checks. Student login, course access, and logout also passed on Neon.
 
-[Architecture](docs/classlyai/architecture.md) · [Delivery roadmap](docs/classlyai/roadmap.md) · [Session handoff](docs/classlyai/handoff.md)
+[Architecture](docs/classlyai/architecture.md) · [Delivery roadmap](docs/classlyai/roadmap.md) · [Session handoff](docs/classlyai/handoff.md) · [Deployment](docs/classlyai/deployment.md)
 
 <details>
 <summary>Legacy Skill Path documentation</summary>

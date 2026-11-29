@@ -42,7 +42,11 @@ function exclusive(task) {
     return queued(task);
 }
 
+// The drafting model needs about 5 GB of memory. CLASSLYAI_DRAFTING=off keeps a small host from loading it: drafting, notes and the assignment checker answer 503 instead.
 async function chat(messages, maxTokens) {
+    if (process.env.CLASSLYAI_DRAFTING === 'off') {
+        throw Object.assign(new Error('The local drafting model is turned off on this server.'), { status: 503 });
+    }
     const model = await loadGenerator();
     const output = await model(messages, { max_new_tokens: maxTokens, do_sample: false });
     return output[0].generated_text.at(-1).content;

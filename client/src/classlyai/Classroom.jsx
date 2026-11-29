@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import { PiArrowLeft, PiArrowRight, PiBookOpen, PiCheck, PiPencilSimple, PiFileText, PiPlus, PiSquaresFour, PiSignOut } from 'react-icons/pi'
-import { Link, NavLink, Route, Routes, useParams } from 'react-router-dom'
+import { Link, NavLink, Route, Routes, useLocation, useParams } from 'react-router-dom'
 import { request, useResource } from './api.js'
-import { Brand, ResourceFeedback } from './components.jsx'
+import { Brand, ResourceFeedback, ThemeToggle } from './components.jsx'
+import { ForgotForm, ResetPassword, VerifyEmail, VerifyNotice } from './Account.jsx'
+import Announcements from './Announcements.jsx'
 import { AssignmentList, AssignmentPage, NewAssignment } from './Assignments.jsx'
-import { AddLesson, JoinCourse, MembersPanel, NewCourse } from './Courses.jsx'
+import { AddLesson, DeleteCourse, JoinCourse, MembersPanel, NewCourse, ProgressPanel } from './Courses.jsx'
 import Editor from './Editor.jsx'
 import Markdown from './Markdown.jsx'
 import PracticeQuiz from './PracticeQuiz.jsx'
@@ -20,6 +22,9 @@ function SignIn({ onSignIn }) {
   const [error, setError] = useState(null)
   const [pending, setPending] = useState(false)
   const creating = mode === 'register'
+  const forgetting = mode === 'forgot'
+  const config = useResource('/config')
+  const emailEnabled = config.data?.emailEnabled ?? true
 
   async function submit(event) {
     event.preventDefault()
@@ -44,8 +49,9 @@ function SignIn({ onSignIn }) {
       <div className="sign-in-content">
         <Brand />
         <div className="sign-in-main">
-          <h1>{creating ? <>Start your <em>course.</em></> : <>Welcome to your <em>classroom.</em></>}</h1>
-          <p>{creating ? 'Create an account to join a course with a code, or to teach your own.' : 'Read your lessons and ask questions grounded in your course material.'}</p>
+          <h1>{forgetting ? <>Reset your <em>password.</em></> : creating ? <>Start your <em>course.</em></> : <>Welcome to your <em>classroom.</em></>}</h1>
+          <p>{forgetting ? 'Enter your email address and we will send you a link to choose a new password.' : creating ? 'Create an account to learn in a course with a code from your teacher, or to teach your own.' : 'Read your lessons and ask questions grounded in your course material.'}</p>
+          {forgetting ? <ForgotForm onBack={() => setMode('signin')} /> : <>
           <form onSubmit={submit} className="sign-in-form">
             {creating && <>
               <label htmlFor="name">Your name</label>
@@ -58,11 +64,16 @@ function SignIn({ onSignIn }) {
             {error && <p className="form-error" role="alert">{error}</p>}
             <button className="primary-button" type="submit" disabled={pending}>{pending ? (creating ? 'Creating account…' : 'Signing in…') : (creating ? 'Create account' : 'Sign in')}<PiArrowRight aria-hidden="true" /></button>
           </form>
-          <button type="button" className="text-button switch-mode" onClick={() => { setMode(creating ? 'signin' : 'register'); setError(null) }}>
-            {creating ? 'Have an account? Sign in' : 'New here? Create an account'}
-          </button>
+          <div className="sign-in-links">
+            <button type="button" className="text-button switch-mode" onClick={() => { setMode(creating ? 'signin' : 'register'); setError(null) }}>
+              {creating ? 'Have an account? Sign in' : 'New here? Create an account'}
+            </button>
+            {!creating && emailEnabled && <button type="button" className="text-button switch-mode" onClick={() => { setMode('forgot'); setError(null) }}>Forgot your password?</button>}
+          </div>
+          </>}
         </div>
       </div>
+      <ThemeToggle className="sign-in-theme" />
       <SignInScene />
     </main>
   )
@@ -71,7 +82,7 @@ function SignIn({ onSignIn }) {
 // Each course keeps one of four tones, so the list reads as distinct places and not one repeated card.
 const tone = slug => [...slug].reduce((total, character) => total + character.charCodeAt(0), 0) % 4
 
-function CourseList({ resource, name, onChanged }) {
+function CourseList({ resource, name, canCreate, onChanged }) {
   const resume = resource.data?.courses.filter(course => course.resume)
     .sort((left, right) => Date.parse(right.resume.lastViewedAt) - Date.parse(left.resume.lastViewedAt))[0]
 
@@ -81,11 +92,11 @@ function CourseList({ resource, name, onChanged }) {
       <h1>{name ? `${name.trim().split(/\s+/)[0]}’s courses` : 'My courses'}</h1>
       {resource.data && <p className="page-description">{resource.data.courses.length} {resource.data.courses.length === 1 ? 'course' : 'courses'}{resume ? ' · one lesson in progress' : ''}</p>}
       <ResourceFeedback resource={resource} label="Loading your courses…" />
-      {resource.data?.courses.length === 0 && <p className="muted">Your course list is empty. Join a course with a code from your instructor, or create your own.</p>}
+      {resource.data?.courses.length === 0 && <p className="muted">Your course list is empty. Join a course with a code from your teacher to learn{canCreate ? ', or create a course to teach' : ''}.</p>}
       {resource.data && (
         <div className="library-actions">
           <JoinCourse onJoined={onChanged} />
-          <Link className="secondary-button" to="/courses/new"><PiPlus aria-hidden="true" /> Create a course</Link>
+          {canCreate && <Link className="secondary-button" to="/courses/new"><PiPlus aria-hidden="true" /> Create a course</Link>}
         </div>
       )}
       {resume && (
@@ -101,6 +112,7 @@ function CourseList({ resource, name, onChanged }) {
             <span className="course-icon"><PiBookOpen aria-hidden="true" /></span>
             <div className="course-card-body">
               {course.role === 'instructor' && <span className="small-label">Instructor</span>}
+              {course.unreadAnnouncements > 0 && <span className="new-chip">{course.unreadAnnouncements} new {course.unreadAnnouncements === 1 ? 'announcement' : 'announcements'}</span>}
               <h2>{course.title}</h2>
               {course.summary && <p>{course.summary}</p>}
             </div>
@@ -230,6 +242,7 @@ function CoursePage({ onProgressChange }) {
                 </>
               ) : (
                 <>
+                <Announcements key={courseSlug} courseSlug={courseSlug} onSeen={onProgressChange} />
                 <div className="lesson-list">
                   <h2>Lessons</h2>
                   {course.lessons.length === 0 && <p className="muted">{course.role === 'instructor' ? 'No lessons are published yet. Add one below, write it, then publish it.' : 'Lessons will appear here once they’re published.'}</p>}
@@ -244,7 +257,7 @@ function CoursePage({ onProgressChange }) {
                   ))}
                 </div>
                 <AssignmentList key={courseSlug} courseSlug={courseSlug} />
-                {course.role === 'instructor' && <><AddLesson courseSlug={courseSlug} /><MembersPanel courseSlug={courseSlug} /></>}
+                {course.role === 'instructor' && <><AddLesson courseSlug={courseSlug} /><ProgressPanel courseSlug={courseSlug} /><MembersPanel courseSlug={courseSlug} />{course.isOwner && <DeleteCourse courseSlug={courseSlug} title={course.title} onDeleted={onProgressChange} />}</>}
                 </>
               )}
             </div>
@@ -279,11 +292,13 @@ function Workspace({ user, onSignOut }) {
       <header className="workspace-header">
         <Brand linked />
         <div className="account-menu">
+          <ThemeToggle />
           <span className="account-avatar" aria-hidden="true">{user.displayName.trim().slice(0, 1).toUpperCase()}</span>
           <span className="account-name">{user.displayName}</span>
           <button className="icon-button sign-out" onClick={signOut} disabled={signingOut} aria-label="Sign out" title="Sign out" type="button"><PiSignOut aria-hidden="true" /></button>
         </div>
       </header>
+      {user.confirmationRequired && !user.emailVerified && <VerifyNotice email={user.email} />}
       {signOutError && <p className="account-feedback form-error" role="alert">{signOutError}</p>}
       <div className="workspace-body">
         <nav className="workspace-nav" aria-label="Classroom">
@@ -296,7 +311,7 @@ function Workspace({ user, onSignOut }) {
         </nav>
         <main id="workspace-content" className="workspace-main" tabIndex="-1">
           <Routes>
-            <Route path="/" element={<CourseList resource={courses} name={user.displayName} onChanged={courses.retry} />} />
+            <Route path="/" element={<CourseList resource={courses} name={user.displayName} canCreate={user.canCreateCourses} onChanged={courses.retry} />} />
             <Route path="/courses/new" element={<NewCourse onCreated={courses.retry} />} />
             <Route path="/courses/:courseSlug" element={<CoursePage onProgressChange={courses.retry} />} />
             <Route path="/courses/:courseSlug/lessons/:lessonSlug" element={<CoursePage onProgressChange={courses.retry} />} />
@@ -317,11 +332,15 @@ function Classroom() {
   const [account, setAccount] = useState(undefined)
   const user = account === undefined ? session.data?.user : account
   const sessionFailed = session.error && session.error.status !== 401
+  const { pathname } = useLocation()
 
   useEffect(() => {
     document.title = 'ClasslyAI'
   }, [])
 
+  // These two pages open from an emailed link, signed in or not.
+  if (pathname === '/reset-password') return <ResetPassword />
+  if (pathname === '/verify-email') return <VerifyEmail />
   if (user) return <Workspace user={user} onSignOut={() => setAccount(null)} />
   if (account === undefined && (session.loading || sessionFailed)) {
     return (

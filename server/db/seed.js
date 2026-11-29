@@ -21,8 +21,8 @@ async function readDemoPasswordHashes() {
 async function seedClassroom(client, passwordHashes) {
     for (const [index, user] of users.entries()) {
         const { rowCount } = await client.query(`
-            INSERT INTO classlyai.users (id, email, display_name, password_hash)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO classlyai.users (id, email, display_name, password_hash, email_verified_at)
+            VALUES ($1, $2, $3, $4, now())
             ON CONFLICT (id) DO NOTHING
         `, [user.id, user.email, user.name, passwordHashes[index]]);
 

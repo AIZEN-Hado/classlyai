@@ -145,8 +145,10 @@ export function MembersPanel({ courseSlug }) {
           <ul className="member-list">
             {data.members.map(member => (
               <li key={member.id}>
-                <span><strong>{member.displayName}</strong><small>{member.email}</small></span>
-                <span className="lesson-status">{member.role === 'instructor' ? 'Instructor' : 'Student'}</span>
+                <span><strong>{member.displayName}</strong><small>{member.email}</small>
+                  {data.youAreOwner && !member.isOwner && <button type="button" className="text-button role-action" onClick={() => act(`${base(courseSlug)}/members/${member.id}/role`, { method: 'PUT', body: { role: member.role === 'student' ? 'instructor' : 'student' } })}>{member.role === 'student' ? 'Make co-teacher' : 'Make student'}</button>}
+                </span>
+                <span className="lesson-status">{member.isOwner ? 'Owner' : member.role === 'instructor' ? 'Co-teacher' : 'Student'}</span>
                 {member.role === 'student'
                   ? <button type="button" className="icon-button" aria-label={`Remove ${member.displayName}`} onClick={() => act(`${base(courseSlug)}/members/${member.id}`, { method: 'DELETE' })}><PiTrash aria-hidden="true" /></button>
                   : <span />}
@@ -158,5 +160,95 @@ export function MembersPanel({ courseSlug }) {
       )}
       {state.error && <p className="form-error" role="alert">{state.error}</p>}
     </section>
+  )
+}
+
+export function ProgressPanel({ courseSlug }) {
+  const resource = useResource(`${base(courseSlug)}/progress`)
+  const students = resource.data?.students
+  const percent = (earned, possible) => (possible ? `${Math.round((earned / possible) * 100)}%` : '–')
+
+  return (
+    <section className="progress-panel" aria-labelledby="progress-heading">
+      <h2 id="progress-heading">Progress</h2>
+      <ResourceFeedback resource={resource} label="Loading progress…" orbSize={40} />
+      {students?.length === 0 && <p className="muted">Progress appears here once students join.</p>}
+      {students?.length > 0 && (
+        <table className="progress-table">
+          <thead><tr><th scope="col">Student</th><th scope="col">Lessons</th><th scope="col">Quiz</th><th scope="col">Assignments</th><th scope="col">Last active</th></tr></thead>
+          <tbody>
+            {students.map(student => (
+              <tr key={student.id}>
+                <th scope="row"><strong>{student.displayName}</strong><small>{student.email}</small></th>
+                <td data-label="Lessons">{student.lessonsCompleted} of {student.lessonsTotal}</td>
+                <td data-label="Quiz">{percent(student.quizEarned, student.quizPossible)}</td>
+                <td data-label="Assignments">{student.assignmentsSubmitted} of {student.assignmentsTotal}{student.pointsPossible ? ` · ${student.pointsEarned}/${student.pointsPossible} pts` : ''}</td>
+                <td data-label="Last active">{student.lastActive ? new Date(student.lastActive).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : 'Not yet'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  )
+}
+
+export function DeleteCourse({ courseSlug, title, onDeleted }) {
+  const navigate = useNavigate()
+  const [open, setOpen] = useState(false)
+  const [typed, setTyped] = useState('')
+  const [state, setState] = useState({ pending: false, error: null })
+
+  async function remove(event) {
+    event.preventDefault()
+    setState({ pending: true, error: null })
+    try {
+      await request(base(courseSlug), { method: 'DELETE', body: { confirm: typed } })
+      onDeleted()
+      navigate('/')
+    } catch (failure) {
+      setState({ pending: false, error: failure.message })
+    }
+  }
+
+  if (!open) return <div className="danger-zone"><button type="button" className="text-button" onClick={() => setOpen(true)}>Delete this course…</button></div>
+  return (
+    <form className="danger-zone danger-open" onSubmit={remove}>
+      <p><strong>This removes the course, its lessons, quizzes, notes, assignments, chats and every student’s progress.</strong> It cannot be undone.</p>
+      <label htmlFor="confirm-title">Type “{title}” to confirm</label>
+      <div className="join-row">
+        <input id="confirm-title" value={typed} autoComplete="off" onChange={event => setTyped(event.target.value)} />
+        <button className="secondary-button danger-button" type="submit" disabled={state.pending || typed.trim() !== title}>{state.pending ? 'Deleting…' : 'Delete course'}</button>
+      </div>
+      <button type="button" className="text-button" onClick={() => { setOpen(false); setTyped(''); setState({ pending: false, error: null }) }}>Cancel</button>
+      {state.error && <p className="form-error" role="alert">{state.error}</p>}
+    </form>
+  )
+}
+
+export function DeleteLesson({ lessonPath }) {
+  const navigate = useNavigate()
+  const [armed, setArmed] = useState(false)
+  const [state, setState] = useState({ pending: false, error: null })
+
+  async function remove() {
+    setState({ pending: true, error: null })
+    try {
+      await request(lessonPath, { method: 'DELETE' })
+      navigate(lessonPath.split('/lessons/')[0])
+    } catch (failure) {
+      setState({ pending: false, error: failure.message })
+      setArmed(false)
+    }
+  }
+
+  return (
+    <span className="delete-lesson">
+      {armed
+        ? <><button type="button" className="secondary-button danger-button" disabled={state.pending} onClick={remove}>{state.pending ? 'Deleting…' : 'Yes, delete this lesson'}</button>
+          <button type="button" className="text-button" onClick={() => setArmed(false)}>Keep it</button></>
+        : <button type="button" className="text-button" onClick={() => setArmed(true)}><PiTrash aria-hidden="true" /> Delete lesson</button>}
+      {state.error && <span className="form-error" role="alert"> {state.error}</span>}
+    </span>
   )
 }

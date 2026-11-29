@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { PiArrowRight, PiBookOpen, PiPaperPlaneTilt, PiTrash, PiX } from 'react-icons/pi'
 import { request, useResource } from './api.js'
+import OrbLoader from './OrbLoader.jsx'
 
 function RetrievalDetails({ trace }) {
   const entries = [
@@ -223,7 +224,7 @@ function Tutor({ courseSlug, topics = [] }) {
         )}
         {thread.map((item, index) => <Exchange key={index} item={item} onCite={setCitation} />)}
         {asking && <p className="question">{asking}</p>}
-        {pending && <p role="status" className="muted">Looking through course material…</p>}
+        {pending && <div className="loading-state" role="status"><OrbLoader size={44} /><span>Looking through course material…</span></div>}
         {error && <p role="alert" className="form-error">{error}</p>}
       </div>
       <form onSubmit={ask} className="tutor-form">

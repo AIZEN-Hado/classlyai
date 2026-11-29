@@ -3,6 +3,7 @@ import { PiArrowLeft, PiCheck, PiFileText, PiPlus, PiTrash } from 'react-icons/p
 import { Link, useParams } from 'react-router-dom'
 import { request, useResource } from './api.js'
 import { ResourceFeedback } from './components.jsx'
+import { DeleteLesson } from './Courses.jsx'
 import OrbLoader from './OrbLoader.jsx'
 
 const statusLabels = {
@@ -101,6 +102,7 @@ function EditorForm({ path, lesson }) {
             </button>
           )}
           {record.status === 'ready' && <span className="published-label"><PiCheck aria-hidden="true" /> Available to students</span>}
+          <DeleteLesson lessonPath={path} />
         </div>
       </div>
     </form>

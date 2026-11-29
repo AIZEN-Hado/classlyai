@@ -150,8 +150,8 @@ function createLessonEditorRouter(pool) {
             }
             res.json({ questions });
         } catch (error) {
-            if (error.status !== 429) throw error;
-            res.status(429).json({ message: error.message });
+            if (error.status !== 429 && error.status !== 503) throw error;
+            res.status(error.status).json({ message: error.message });
         }
     });
 
@@ -191,8 +191,8 @@ function createLessonEditorRouter(pool) {
         try {
             res.json({ items: (await generateNotes(lesson.markdown)).map(({ heading, body, source }) => ({ heading, body, source })) });
         } catch (error) {
-            if (error.status !== 429) throw error;
-            res.status(429).json({ message: error.message });
+            if (error.status !== 429 && error.status !== 503) throw error;
+            res.status(error.status).json({ message: error.message });
         }
     });
 
