@@ -2,7 +2,8 @@ import { useState, useEffect, useContext, useRef } from 'react';
 import TabLabel from '../../components/ui/TabLabel';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import api from '../../api/axios';
-import { FaPlayCircle, FaBook, FaCheckCircle, FaChevronDown, FaChevronUp, FaBullhorn, FaClipboardList, FaTrophy, FaClock, FaRedo, FaLock, FaUnlock, FaRobot, FaUserGraduate, FaSearch, FaTimes, FaGripVertical, FaGripHorizontal, FaChartLine, FaFolderOpen, FaBookmark } from 'react-icons/fa';
+import { FaPlayCircle, FaBook, FaCheckCircle, FaChevronDown, FaChevronUp, FaBullhorn, FaClipboardList, FaTrophy, FaClock, FaRedo, FaLock, FaUnlock, FaRobot, FaUserGraduate, FaSearch, FaTimes, FaGripVertical, FaGripHorizontal, FaChartLine, FaFolderOpen, FaBookmark, FaCalendarCheck } from 'react-icons/fa';
+import MyAttendance from '../../components/course/MyAttendance';
 import BroadcastList from '../../components/broadcast/BroadcastList';
 import AIChatPanel from '../../components/chat/AIChatPanel';
 import StudentAnalytics from '../../components/course/StudentAnalytics';
@@ -154,6 +155,7 @@ const StudentCourseDetails = () => {
         { id: 'quizzes', label: 'Quizzes', icon: FaClipboardList },
         { id: 'announcements', label: 'Announcements', icon: FaBullhorn },
         { id: 'resources', label: 'Resources', icon: FaFolderOpen },
+        { id: 'attendance', label: 'Attendance', icon: FaCalendarCheck },
         { id: 'analytics', label: 'Analytics', icon: FaChartLine },
         { id: 'ai-assistant', label: 'AI Assistant', icon: FaRobot },
     ];
@@ -1297,6 +1299,7 @@ const StudentCourseDetails = () => {
                 {activeTab === 'quizzes' && renderQuizzesTab()}
                 {activeTab === 'announcements' && renderAnnouncementsTab()}
                 {activeTab === 'resources' && <ResourceManager courseId={id} userId={user?._id || user?.id} sections={course?.sections || []} />}
+                {activeTab === 'attendance' && <MyAttendance courseId={id} />}
                 {activeTab === 'analytics' && <StudentAnalytics courseId={id} />}
                 {activeTab === 'ai-assistant' && <AIChatPanel courseId={id} courseTitle={course?.title} />}
             </div>

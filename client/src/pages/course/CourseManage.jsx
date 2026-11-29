@@ -2,7 +2,8 @@ import { useState, useEffect, useContext, useRef } from 'react';
 import TabLabel from '../../components/ui/TabLabel';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import api from '../../api/axios';
-import { FaEye, FaEyeSlash, FaEdit, FaTrash, FaChevronDown, FaBook, FaCog, FaUsers, FaBullhorn, FaUserTie, FaTimes, FaSignOutAlt, FaChartBar, FaClipboardList, FaSearch, FaUserPlus, FaHistory, FaRobot, FaUserGraduate, FaCheckCircle, FaPlayCircle, FaClock, FaGripVertical, FaGripHorizontal, FaFolderOpen, FaBan, FaChevronRight, FaFilter, FaBell, FaPaperPlane, FaCheck } from 'react-icons/fa';
+import { FaEye, FaEyeSlash, FaEdit, FaTrash, FaChevronDown, FaBook, FaCog, FaUsers, FaBullhorn, FaUserTie, FaTimes, FaSignOutAlt, FaChartBar, FaClipboardList, FaSearch, FaUserPlus, FaHistory, FaRobot, FaUserGraduate, FaCheckCircle, FaPlayCircle, FaClock, FaGripVertical, FaGripHorizontal, FaFolderOpen, FaBan, FaChevronRight, FaFilter, FaBell, FaPaperPlane, FaCheck, FaCalendarCheck } from 'react-icons/fa';
+import AttendanceTab from '../../components/course/AttendanceTab';
 import Modal from '../../components/ui/Modal';
 import BroadcastList from '../../components/broadcast/BroadcastList';
 import TeacherManagement from '../../components/course/TeacherManagement';
@@ -170,6 +171,7 @@ const CourseManage = () => {
         { id: 'students', label: 'Students', icon: FaUsers },
         { id: 'teachers', label: 'Teachers', icon: FaUserTie },
         { id: 'resources', label: 'Resources', icon: FaFolderOpen },
+        { id: 'attendance', label: 'Attendance', icon: FaCalendarCheck },
     ];
 
     const setActiveTab = (tabId) => {
@@ -879,6 +881,12 @@ const CourseManage = () => {
                 )}
                 {activeTab === 'teachers' && renderTeachersTab()}
                 {activeTab === 'resources' && <ResourceManager courseId={id} isTeacher={true} sections={course?.sections || []} />}
+                {activeTab === 'attendance' && (
+                    <AttendanceTab
+                        courseId={id}
+                        canMark={userPermissions.isAdmin || userPermissions.isCreator || userPermissions.permissions.manage_students || userPermissions.permissions.full_access}
+                    />
+                )}
             </div>
 
             {/* Section Modal */}

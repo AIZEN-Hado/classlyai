@@ -20,6 +20,8 @@ const StudentsTab = ({
     const [studentKeyword, setStudentKeyword] = useState('');
     const [debouncedStudentKeyword, setDebouncedStudentKeyword] = useState('');
     const [enrollEmail, setEnrollEmail] = useState('');
+    const [guardianEmail, setGuardianEmail] = useState('');
+    const [guardianPhone, setGuardianPhone] = useState('');
     const [isEnrolling, setIsEnrolling] = useState(false);
     const [studentLimit, setStudentLimit] = useState(15);
     const [studentTotal, setStudentTotal] = useState(0);
@@ -56,8 +58,10 @@ const StudentsTab = ({
         e.preventDefault();
         setIsEnrolling(true);
         try {
-            await api.post(`/courses/${courseId}/enroll`, { email: enrollEmail });
+            await api.post(`/courses/${courseId}/enroll`, { email: enrollEmail, guardianEmail, guardianPhone });
             setEnrollEmail('');
+            setGuardianEmail('');
+            setGuardianPhone('');
             showSuccess('Student enrolled successfully');
             fetchStudents(studentPage, debouncedStudentKeyword);
         } catch (error) {
@@ -223,6 +227,26 @@ const StudentsTab = ({
                                 onChange={(e) => setEnrollEmail(e.target.value)}
                                 placeholder="student@example.com"
                                 required
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 mb-1">Parent or guardian email (for absence alerts)</label>
+                            <input
+                                type="email"
+                                className="w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-2 text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-zinc-400 transition-colors"
+                                value={guardianEmail}
+                                onChange={(e) => setGuardianEmail(e.target.value)}
+                                placeholder="parent@example.com"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 mb-1">Parent or guardian phone (optional)</label>
+                            <input
+                                type="tel"
+                                className="w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-2 text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-zinc-400 transition-colors"
+                                value={guardianPhone}
+                                onChange={(e) => setGuardianPhone(e.target.value)}
+                                placeholder="+91 98000 00000"
                             />
                         </div>
                         <button
