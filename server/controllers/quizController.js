@@ -1,526 +1,336 @@
 const asyncHandler = require('express-async-handler');
-const Quiz = require('../models/Quiz');
-const QuizAttempt = require('../models/QuizAttempt');
-const Course = require('../models/Course');
-const Progress = require('../models/Progress');
-const { canManage, getTeacherPermissions } = require('../middleware/ownershipMiddleware');
+const policy = require('../auth/policy');
+const { isId, loadAccess } = require('../data/access');
+const quizzes = require('../data/quizzes');
+const activities = require('../data/activities');
+const { notifyCourseStudents } = require('../data/notifications');
+const { getPool } = require('../data/pool');
 
-// @desc    Create a new quiz
-// @route   POST /api/quizzes
-// @access  Private (Course owner or teacher with manage_content)
-const createQuiz = asyncHandler(async (req, res) => {
-    const { courseId, sectionId, title, description, questions, passingScore, timeLimit, attemptsAllowed, isRequired } = req.body;
+const maxQuestions = 100;
+const maxAnswerLength = 2000;
 
-    if (!courseId || !title) {
-        res.status(400);
-        throw new Error('Course ID and title are required');
+function fail(res, status, message) {
+    res.status(status);
+    throw new Error(message);
+}
+
+function text(res, value, label, max, required = false) {
+    if (typeof value !== 'string' || value.includes('\0') || value.trim().length > max || (required && !value.trim())) {
+        fail(res, 400, `${label} must be ${required ? 'nonempty ' : ''}text of up to ${max} characters`);
+    }
+    return value.trim();
+}
+
+function questionList(res, value) {
+    if (!Array.isArray(value) || value.length === 0 || value.length > maxQuestions) {
+        fail(res, 400, `Provide between 1 and ${maxQuestions} questions`);
+    }
+    return value.map(item => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) fail(res, 400, 'Invalid quiz question');
+        const { questionType = 'mcq', correctAnswer, points = 1 } = item;
+        const questionText = text(res, item.questionText, 'Question', 2000, true);
+        if (typeof points !== 'number' || !Number.isFinite(points) || points < 0.01 || points > 9999.99 ||
+            Math.abs(points * 100 - Math.round(points * 100)) > 1e-7) {
+            fail(res, 400, 'Points must be between 0.01 and 9999.99 with at most two decimals');
+        }
+
+        let options = [];
+        let solution = correctAnswer;
+        switch (questionType) {
+            case 'mcq':
+                if (!Array.isArray(item.options) || item.options.length < 2 || item.options.length > 20 ||
+                    !Number.isInteger(correctAnswer) || correctAnswer < 0 || correctAnswer >= item.options.length) {
+                    fail(res, 400, 'Multiple choice questions need 2 to 20 options and a valid correct option index');
+                }
+                options = item.options.map(option => text(res, option, 'Option', 500, true));
+                break;
+            case 'true-false':
+                if (typeof correctAnswer !== 'boolean') fail(res, 400, 'True or false questions need a boolean answer');
+                break;
+            case 'short-answer':
+                solution = text(res, correctAnswer, 'Correct answer', maxAnswerLength, true);
+                break;
+            default:
+                fail(res, 400, 'Invalid question type');
+        }
+        return { questionText, questionType, options, correctAnswer: solution, points };
+    });
+}
+
+function readQuiz(res, body, creating = false) {
+    const patch = creating ? {
+        description: '', passingScore: 70, timeLimit: 0, attemptsAllowed: -1, isRequired: false, isActive: true, section: null
+    } : {};
+    if (body.title !== undefined || creating) patch.title = text(res, body.title, 'Title', 200, true);
+    if (body.description !== undefined) patch.description = text(res, body.description, 'Description', 5000);
+    if (body.questions !== undefined || creating) patch.questions = questionList(res, body.questions);
+    if (body.sectionId !== undefined) {
+        if (body.sectionId !== null && !isId(body.sectionId)) fail(res, 400, 'Invalid section ID');
+        patch.section = body.sectionId;
+    }
+    for (const [field, min, max] of [['passingScore', 0, 100], ['timeLimit', 0, 2_147_483_647], ['attemptsAllowed', 1, 2_147_483_647]]) {
+        const value = body[field];
+        if (value === undefined) continue;
+        if (!(field === 'attemptsAllowed' && value === -1) && (!Number.isInteger(value) || value < min || value > max)) {
+            fail(res, 400, `Invalid ${field}`);
+        }
+        patch[field] = value;
+    }
+    for (const field of ['isRequired', 'isActive']) {
+        if (body[field] === undefined) continue;
+        if (typeof body[field] !== 'boolean') fail(res, 400, `Invalid ${field}`);
+        patch[field] = body[field];
+    }
+    if (!Object.keys(patch).length) fail(res, 400, 'Provide quiz fields to update');
+    return patch;
+}
+
+function grade(res, submitted, quiz) {
+    const seen = new Set();
+    const graded = submitted.map(entry => {
+        const index = entry?.questionIndex;
+        if (!Number.isInteger(index) || index < 0 || index >= quiz.questions.length || seen.has(index)) {
+            fail(res, 400, 'Each answer must identify a different question in this quiz');
+        }
+        seen.add(index);
+        const question = quiz.questions[index];
+        let answer = entry.answer;
+        switch (question.questionType) {
+            case 'mcq':
+                if (!Number.isInteger(answer) || answer < 0 || answer >= question.options.length) fail(res, 400, 'Invalid option index');
+                break;
+            case 'true-false':
+                if (typeof answer !== 'boolean') fail(res, 400, 'Invalid true or false answer');
+                break;
+            case 'short-answer':
+                answer = text(res, answer, 'Answer', maxAnswerLength);
+                break;
+        }
+        const isCorrect = question.questionType === 'short-answer'
+            ? answer.toLowerCase() === question.correctAnswer.trim().toLowerCase()
+            : answer === question.correctAnswer;
+        return { questionIndex: index, answer, isCorrect, pointsEarned: isCorrect ? question.points : 0 };
+    });
+    const cents = graded.reduce((sum, answer) => sum + Math.round(answer.pointsEarned * 100), 0);
+    const totalCents = Math.round(quiz.totalPoints * 100);
+    const percentage = totalCents ? Math.round(100 * cents / totalCents) : 0;
+    return { graded, score: cents / 100, percentage, passed: totalCents > 0 && percentage >= quiz.passingScore };
+}
+
+function createQuizController({ getDb = getPool } = {}) {
+    async function courseAccess(db, req, res, courseId) {
+        const access = await loadAccess(db, req.user, courseId);
+        if (!access) fail(res, 404, 'Course not found');
+        return access;
     }
 
-    // Verify course exists and user has permission
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
+    async function findQuiz(db, res, id, options) {
+        const quiz = await quizzes.get(db, id, options);
+        if (!quiz) fail(res, 404, 'Quiz not found');
+        return quiz;
     }
 
-    const userId = req.user.id;
-    const isOwner = canManage(req.user, course.user);
-    const teacherPerms = await getTeacherPermissions(userId, courseId);
-
-    if (!isOwner && !teacherPerms?.manage_content && !teacherPerms?.full_access) {
-        res.status(403);
-        throw new Error('Not authorized to create quizzes for this course');
+    function requireContent(res, access) {
+        if (!policy.can.manageContent(access)) fail(res, 403, 'Not authorized to manage quizzes for this course');
     }
 
-    // Validate section exists if provided
-    if (sectionId) {
-        const sectionExists = course.sections.some(s => s._id.toString() === sectionId);
-        if (!sectionExists) {
-            res.status(400);
-            throw new Error('Section not found in this course');
+    async function validateSection(db, res, courseId, sectionId) {
+        if (sectionId && !await quizzes.sectionInCourse(db, courseId, sectionId)) {
+            fail(res, 400, 'Section not found in this course');
         }
     }
 
-    const quiz = await Quiz.create({
-        course: courseId,
-        section: sectionId || null,
-        title,
-        description: description || '',
-        questions: questions || [],
-        passingScore: passingScore || 70,
-        timeLimit: timeLimit || 0,
-        attemptsAllowed: attemptsAllowed ?? -1,
-        isRequired: isRequired || false,
-        createdBy: userId
-    });
+    function requireReadable(res, access) {
+        if (!policy.canReadCourse(access, access.course)) fail(res, 404, 'Course not found');
+        if (!policy.can.readQuizzes(access)) fail(res, 403, 'Not authorized to view quizzes for this course');
+    }
 
-    // Notification trigger: new quiz
-    if (course.notificationSettings?.newQuiz) {
-        const { notifyCourseStudents } = require('./notificationController');
-        notifyCourseStudents(courseId, {
-            title: `New Quiz: ${title}`,
-            message: `A new quiz "${title}" is available in "${course.title}"`,
+    function requireTake(res, access, quiz) {
+        requireReadable(res, access);
+        if (!policy.quizVisibleToLearners(access.course, quiz)) fail(res, 404, 'Quiz not found');
+        if (!policy.can.takeQuiz(access, quiz)) fail(res, 403, 'You must be enrolled to take the quiz');
+    }
+
+    function auditChange(res, quiz, action) {
+        res.locals.activity = { course: quiz.course, action, details: action, data: null };
+    }
+
+    function auditAttempt(db, req, quiz, action) {
+        return activities.record(db, {
+            userId: req.user.id, studentId: req.user.id, courseId: quiz.course, action, method: req.method,
+            url: `/api/quizzes/${quiz._id}${req.path.endsWith('/start') ? '/start' : '/submit'}`, details: action
+        });
+    }
+
+    function notify(access, quiz) {
+        if (!access.course.notifyNewQuiz || !policy.quizVisibleToLearners(access.course, quiz)) return;
+        notifyCourseStudents(getDb(), quiz.course, {
+            title: `New Quiz: ${quiz.title}`,
+            message: `A new quiz "${quiz.title}" is available in "${access.course.title}"`,
             type: 'quiz',
-            link: `/course/${courseId}?tab=quizzes`
+            link: `/course/${quiz.course}?tab=quizzes`
+        }).catch(error => console.error('Could not notify students.', error.code ?? error.name));
+    }
+
+    const createQuiz = asyncHandler(async (req, res) => {
+        const body = req.body ?? {};
+        if (!isId(body.courseId)) fail(res, 400, 'A valid course ID is required');
+        const db = getDb();
+        const access = await courseAccess(db, req, res, body.courseId);
+        requireContent(res, access);
+        const patch = readQuiz(res, body, true);
+        const quiz = await quizzes.transaction(db, async client => {
+            await validateSection(client, res, access.course.id, patch.section);
+            return quizzes.create(client, access.course.id, req.user.id, patch);
+        });
+        auditChange(res, quiz, 'Quiz Created');
+        notify(access, quiz);
+        res.status(201).json(quizzes.present(quiz, true));
+    });
+
+    const getCourseQuizzes = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const access = await courseAccess(db, req, res, req.params.courseId);
+        requireReadable(res, access);
+        res.json(await quizzes.list(db, access.course.id, req.user.id, {
+            staff: policy.can.viewAsStaff(access),
+            keys: policy.can.manageContent(access)
+        }));
+    });
+
+    const getQuiz = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const quiz = await findQuiz(db, res, req.params.id);
+        const access = await courseAccess(db, req, res, quiz.course);
+        requireReadable(res, access);
+        if (!policy.can.viewAsStaff(access)) requireTake(res, access, quiz);
+        const keys = policy.can.manageContent(access);
+        res.json(quizzes.present(keys ? await findQuiz(db, res, quiz._id, { keys }) : quiz, keys));
+    });
+
+    const updateQuiz = asyncHandler(async (req, res) => {
+        const quiz = await quizzes.transaction(getDb(), async db => {
+            await quizzes.lockQuiz(db, req.params.id, true);
+            const current = await findQuiz(db, res, req.params.id);
+            const access = await courseAccess(db, req, res, current.course);
+            requireContent(res, access);
+            const patch = readQuiz(res, req.body ?? {});
+            await validateSection(db, res, current.course, patch.section);
+            return quizzes.update(db, current._id, patch);
+        });
+        auditChange(res, quiz, 'Quiz Updated');
+        res.json(quizzes.present(quiz, true));
+    });
+
+    const deleteQuiz = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const quiz = await findQuiz(db, res, req.params.id);
+        requireContent(res, await courseAccess(db, req, res, quiz.course));
+        if (!await quizzes.remove(db, quiz._id)) fail(res, 404, 'Quiz not found');
+        auditChange(res, quiz, 'Quiz Deleted');
+        res.json({ message: 'Quiz deleted successfully' });
+    });
+
+    async function taking(req, res, action) {
+        res.locals.activity = { skip: true };
+        return quizzes.transaction(getDb(), async db => {
+            await quizzes.lockQuiz(db, req.params.id);
+            const quiz = await findQuiz(db, res, req.params.id, { keys: true });
+            const access = await courseAccess(db, req, res, quiz.course);
+            requireTake(res, access, quiz);
+            if (!await quizzes.lockEnrollment(db, quiz.course, req.user.id)) fail(res, 403, 'You must be enrolled to take the quiz');
+            return action(db, quizzes.present(quiz, true));
         });
     }
 
-    res.status(201).json(quiz);
-});
-
-// @desc    Get all quizzes for a course
-// @route   GET /api/quizzes/course/:courseId
-// @access  Private
-const getCourseQuizzes = asyncHandler(async (req, res) => {
-    const { courseId } = req.params;
-    const userId = req.user.id;
-
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
+    async function timeOut(db, req, quiz, attempt) {
+        await quizzes.finish(db, { attemptId: attempt._id, status: 'timed-out', completedAt: attempt.serverTime });
+        await auditAttempt(db, req, quiz, 'Quiz Timed Out');
     }
 
-    const isOwner = canManage(req.user, course.user);
-    const teacherPerms = await getTeacherPermissions(userId, courseId);
-    const isTeacher = !!teacherPerms;
-
-    // For owners/teachers, get all quizzes; for students, only active ones
-    const filter = { course: courseId };
-    if (!isOwner && !isTeacher) {
-        filter.isActive = true;
-    }
-
-    const quizzes = await Quiz.find(filter)
-        .select('-questions.correctAnswer') // Don't send answers to students
-        .sort({ createdAt: 1 });
-
-    // Get attempt counts for the current user
-    const attempts = await QuizAttempt.find({
-        quiz: { $in: quizzes.map(q => q._id) },
-        student: userId
-    }).select('quiz status percentage passed');
-
-    const attemptsMap = {};
-    attempts.forEach(a => {
-        if (!attemptsMap[a.quiz]) attemptsMap[a.quiz] = [];
-        attemptsMap[a.quiz].push(a);
-    });
-
-    const quizzesWithAttempts = quizzes.map(q => ({
-        ...q.toObject(),
-        userAttempts: attemptsMap[q._id] || [],
-        attemptCount: (attemptsMap[q._id] || []).filter(a => a.status === 'completed').length,
-        bestScore: Math.max(0, ...(attemptsMap[q._id] || []).filter(a => a.status === 'completed').map(a => a.percentage)),
-        hasPassed: (attemptsMap[q._id] || []).some(a => a.passed)
-    }));
-
-    res.json(quizzesWithAttempts);
-});
-
-// @desc    Get single quiz
-// @route   GET /api/quizzes/:id
-// @access  Private
-const getQuiz = asyncHandler(async (req, res) => {
-    const quiz = await Quiz.findById(req.params.id);
-    if (!quiz) {
-        res.status(404);
-        throw new Error('Quiz not found');
-    }
-
-    const userId = req.user.id;
-    const course = await Course.findById(quiz.course);
-    const isOwner = canManage(req.user, course.user);
-    const teacherPerms = await getTeacherPermissions(userId, quiz.course);
-
-    // For owners/teachers, return full quiz with answers
-    if (isOwner || teacherPerms?.manage_content || teacherPerms?.full_access) {
-        return res.json(quiz);
-    }
-
-    // For students, hide correct answers
-    const quizObj = quiz.toObject();
-    quizObj.questions = quizObj.questions.map(q => ({
-        ...q,
-        correctAnswer: undefined
-    }));
-
-    res.json(quizObj);
-});
-
-// @desc    Update quiz
-// @route   PUT /api/quizzes/:id
-// @access  Private (Course owner or teacher with manage_content)
-const updateQuiz = asyncHandler(async (req, res) => {
-    const quiz = await Quiz.findById(req.params.id);
-    if (!quiz) {
-        res.status(404);
-        throw new Error('Quiz not found');
-    }
-
-    const userId = req.user.id;
-    const course = await Course.findById(quiz.course);
-    const isOwner = canManage(req.user, course.user);
-    const teacherPerms = await getTeacherPermissions(userId, quiz.course);
-
-    if (!isOwner && !teacherPerms?.manage_content && !teacherPerms?.full_access) {
-        res.status(403);
-        throw new Error('Not authorized to update this quiz');
-    }
-
-    const { title, description, questions, passingScore, timeLimit, attemptsAllowed, isRequired, isActive, sectionId } = req.body;
-
-    quiz.title = title ?? quiz.title;
-    quiz.description = description ?? quiz.description;
-    quiz.questions = questions ?? quiz.questions;
-    quiz.passingScore = passingScore ?? quiz.passingScore;
-    quiz.timeLimit = timeLimit ?? quiz.timeLimit;
-    quiz.attemptsAllowed = attemptsAllowed ?? quiz.attemptsAllowed;
-    quiz.isRequired = isRequired ?? quiz.isRequired;
-    quiz.isActive = isActive ?? quiz.isActive;
-    quiz.section = sectionId !== undefined ? (sectionId || null) : quiz.section;
-
-    await quiz.save();
-    res.json(quiz);
-});
-
-// @desc    Delete quiz
-// @route   DELETE /api/quizzes/:id
-// @access  Private (Course owner or teacher with manage_content)
-const deleteQuiz = asyncHandler(async (req, res) => {
-    const quiz = await Quiz.findById(req.params.id);
-    if (!quiz) {
-        res.status(404);
-        throw new Error('Quiz not found');
-    }
-
-    const userId = req.user.id;
-    const course = await Course.findById(quiz.course);
-    const isOwner = canManage(req.user, course.user);
-    const teacherPerms = await getTeacherPermissions(userId, quiz.course);
-
-    if (!isOwner && !teacherPerms?.manage_content && !teacherPerms?.full_access) {
-        res.status(403);
-        throw new Error('Not authorized to delete this quiz');
-    }
-
-    // Delete all attempts for this quiz
-    await QuizAttempt.deleteMany({ quiz: quiz._id });
-    await quiz.deleteOne();
-
-    res.json({ message: 'Quiz deleted successfully' });
-});
-
-// @desc    Start a quiz attempt
-// @route   POST /api/quizzes/:id/start
-// @access  Private (Enrolled students)
-const startQuizAttempt = asyncHandler(async (req, res) => {
-    const quiz = await Quiz.findById(req.params.id);
-    if (!quiz) {
-        res.status(404);
-        throw new Error('Quiz not found');
-    }
-
-    if (!quiz.isActive) {
-        res.status(400);
-        throw new Error('This quiz is not available');
-    }
-
-    const userId = req.user.id;
-
-    // Check if user is enrolled in the course
-    const progress = await Progress.findOne({ course: quiz.course, student: userId });
-    if (!progress) {
-        res.status(403);
-        throw new Error('You must be enrolled in this course to take the quiz');
-    }
-
-    // Check for existing in-progress attempt
-    const existingAttempt = await QuizAttempt.findOne({
-        quiz: quiz._id,
-        student: userId,
-        status: 'in-progress'
-    });
-
-    if (existingAttempt) {
-        // Return existing attempt
-        return res.json({
-            attempt: existingAttempt,
-            quiz: {
-                ...quiz.toObject(),
-                questions: quiz.questions.map(q => ({ ...q.toObject(), correctAnswer: undefined }))
+    const startQuizAttempt = asyncHandler(async (req, res) => {
+        const outcome = await taking(req, res, async (db, quiz) => {
+            const open = await quizzes.openAttempt(db, quiz._id, req.user.id);
+            if (open) {
+                if (!open.overdue) {
+                    const { snapshot, serverTime, overdue, ...attempt } = open;
+                    return { created: false, attempt: { ...attempt, answers: [] }, quiz: quizzes.present(snapshot ?? quiz) };
+                }
+                await timeOut(db, req, quiz, open);
             }
+            if (quiz.attemptsAllowed > 0 && await quizzes.attemptsUsed(db, quiz._id, req.user.id) >= quiz.attemptsAllowed) {
+                return { limit: quiz.attemptsAllowed };
+            }
+            if (!quiz.questions.length) return { empty: true };
+
+            const attempt = await quizzes.start(db, quiz, req.user.id);
+            await auditAttempt(db, req, quiz, 'Quiz Started');
+            return { created: true, attempt, quiz: quizzes.present(quiz) };
         });
-    }
+        if (outcome.limit) fail(res, 400, `Maximum attempts (${outcome.limit}) reached for this quiz`);
+        if (outcome.empty) fail(res, 409, 'This quiz has no questions');
+        const { created, attempt, quiz } = outcome;
+        res.status(created ? 201 : 200).json({ attempt, quiz });
+    });
 
-    // Check attempt limit
-    if (quiz.attemptsAllowed > 0) {
-        const completedAttempts = await QuizAttempt.countDocuments({
-            quiz: quiz._id,
-            student: userId,
-            status: { $in: ['completed', 'timed-out'] }
+    const submitQuizAttempt = asyncHandler(async (req, res) => {
+        const { attemptId, answers } = req.body ?? {};
+        if (!isId(attemptId)) fail(res, 400, 'A valid attempt ID is required');
+        if (!Array.isArray(answers) || answers.length > maxQuestions) fail(res, 400, 'Provide a valid answers list');
+        const outcome = await taking(req, res, async (db, quiz) => {
+            const open = await quizzes.forSubmission(db, attemptId, quiz._id, req.user.id);
+            if (!open) fail(res, 404, 'Attempt not found');
+            if (open.status === 'timed-out') return null;
+            if (open.status !== 'in-progress') fail(res, 409, 'This attempt has already been submitted');
+            if (open.overdue) {
+                await timeOut(db, req, quiz, open);
+                return null;
+            }
+
+            const snapshot = open.snapshot ?? quiz;
+            const marked = grade(res, answers, snapshot);
+            const attempt = await quizzes.finish(db, {
+                attemptId, status: 'completed', completedAt: open.serverTime, ...marked
+            });
+            await auditAttempt(db, req, quiz, 'Quiz Submitted');
+            return { attempt, quiz: snapshot, result: {
+                score: attempt.score, totalPoints: attempt.totalPoints, percentage: attempt.percentage,
+                passed: attempt.passed, passingScore: snapshot.passingScore
+            } };
         });
-
-        if (completedAttempts >= quiz.attemptsAllowed) {
-            res.status(400);
-            throw new Error(`Maximum attempts (${quiz.attemptsAllowed}) reached for this quiz`);
-        }
-    }
-
-    // Create new attempt
-    const attempt = await QuizAttempt.create({
-        quiz: quiz._id,
-        student: userId,
-        course: quiz.course,
-        totalPoints: quiz.questions.reduce((sum, q) => sum + q.points, 0),
-        startedAt: new Date()
+        if (!outcome) return res.status(400).json({ message: 'Time limit exceeded', code: 'QUIZ_TIMED_OUT' });
+        res.json(outcome);
     });
 
-    res.status(201).json({
-        attempt,
-        quiz: {
-            ...quiz.toObject(),
-            questions: quiz.questions.map(q => ({ ...q.toObject(), correctAnswer: undefined }))
-        }
-    });
-});
-
-// @desc    Submit quiz answers
-// @route   POST /api/quizzes/:id/submit
-// @access  Private
-const submitQuizAttempt = asyncHandler(async (req, res) => {
-    const { attemptId, answers } = req.body;
-
-    const attempt = await QuizAttempt.findById(attemptId);
-    if (!attempt) {
-        res.status(404);
-        throw new Error('Attempt not found');
-    }
-
-    if (attempt.student.toString() !== req.user.id) {
-        res.status(403);
-        throw new Error('Not authorized');
-    }
-
-    if (attempt.status !== 'in-progress') {
-        res.status(400);
-        throw new Error('This attempt has already been submitted');
-    }
-
-    const quiz = await Quiz.findById(attempt.quiz);
-    if (!quiz) {
-        res.status(404);
-        throw new Error('Quiz not found');
-    }
-
-    // Check time limit
-    if (quiz.timeLimit > 0) {
-        const elapsedMinutes = (Date.now() - attempt.startedAt.getTime()) / 60000;
-        if (elapsedMinutes > quiz.timeLimit + 1) { // 1 minute grace period
-            attempt.status = 'timed-out';
-            attempt.completedAt = new Date();
-            attempt.timeTaken = Math.round(elapsedMinutes * 60);
-            await attempt.save();
-
-            res.status(400);
-            throw new Error('Time limit exceeded');
-        }
-    }
-
-    // Grade the quiz
-    let score = 0;
-    const gradedAnswers = [];
-
-    answers.forEach(ans => {
-        const question = quiz.questions[ans.questionIndex];
-        if (!question) return;
-
-        let isCorrect = false;
-
-        if (question.questionType === 'mcq') {
-            isCorrect = ans.answer === question.correctAnswer;
-        } else if (question.questionType === 'true-false') {
-            isCorrect = ans.answer === question.correctAnswer;
-        } else if (question.questionType === 'short-answer') {
-            // Case-insensitive comparison for short answers
-            isCorrect = ans.answer?.toLowerCase().trim() === question.correctAnswer?.toLowerCase().trim();
-        }
-
-        const pointsEarned = isCorrect ? question.points : 0;
-        score += pointsEarned;
-
-        gradedAnswers.push({
-            questionIndex: ans.questionIndex,
-            answer: ans.answer,
-            isCorrect,
-            pointsEarned
-        });
+    const getAttemptResult = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const row = await quizzes.findAttempt(db, req.params.attemptId);
+        if (!row) fail(res, 404, 'Attempt not found');
+        const { snapshot, quiz: quizId, ...attempt } = row;
+        const access = await courseAccess(db, req, res, attempt.course);
+        if (!policy.can.readQuizAttempt(access, attempt.student === req.user.id)) fail(res, 403, 'Not authorized to view this attempt');
+        const keys = attempt.status === 'completed';
+        const quiz = snapshot ?? await findQuiz(db, res, quizId, { keys });
+        res.json({ ...attempt, quiz: quizzes.present(quiz, keys) });
     });
 
-    const totalPoints = quiz.questions.reduce((sum, q) => sum + q.points, 0);
-    const percentage = totalPoints > 0 ? Math.round((score / totalPoints) * 100) : 0;
-    const passed = percentage >= quiz.passingScore;
-
-    attempt.answers = gradedAnswers;
-    attempt.score = score;
-    attempt.totalPoints = totalPoints;
-    attempt.percentage = percentage;
-    attempt.passed = passed;
-    attempt.status = 'completed';
-    attempt.completedAt = new Date();
-    attempt.timeTaken = Math.round((attempt.completedAt - attempt.startedAt) / 1000);
-
-    await attempt.save();
-
-    // Return result with correct answers for review
-    res.json({
-        attempt,
-        quiz: quiz.toObject(),
-        result: {
-            score,
-            totalPoints,
-            percentage,
-            passed,
-            passingScore: quiz.passingScore
-        }
-    });
-});
-
-// @desc    Get quiz attempt results
-// @route   GET /api/quizzes/attempts/:attemptId
-// @access  Private
-const getAttemptResult = asyncHandler(async (req, res) => {
-    const attempt = await QuizAttempt.findById(req.params.attemptId)
-        .populate('quiz');
-
-    if (!attempt) {
-        res.status(404);
-        throw new Error('Attempt not found');
-    }
-
-    const userId = req.user.id;
-    const course = await Course.findById(attempt.course);
-    const isOwner = canManage(req.user, course.user);
-    const teacherPerms = await getTeacherPermissions(userId, attempt.course);
-
-    // Only allow the student who took it, or course owner/teacher
-    if (attempt.student.toString() !== userId && !isOwner && !teacherPerms) {
-        res.status(403);
-        throw new Error('Not authorized to view this attempt');
-    }
-
-    res.json(attempt);
-});
-
-// @desc    Get student's attempts for a quiz
-// @route   GET /api/quizzes/:id/my-attempts
-// @access  Private
-const getMyAttempts = asyncHandler(async (req, res) => {
-    const attempts = await QuizAttempt.find({
-        quiz: req.params.id,
-        student: req.user.id
-    }).sort({ createdAt: -1 });
-
-    res.json(attempts);
-});
-
-// @desc    Get quiz analytics (for teachers)
-// @route   GET /api/quizzes/:id/analytics
-// @access  Private (Course owner or teacher)
-const getQuizAnalytics = asyncHandler(async (req, res) => {
-    const quiz = await Quiz.findById(req.params.id);
-    if (!quiz) {
-        res.status(404);
-        throw new Error('Quiz not found');
-    }
-
-    const userId = req.user.id;
-    const course = await Course.findById(quiz.course);
-    const isOwner = canManage(req.user, course.user);
-    const teacherPerms = await getTeacherPermissions(userId, quiz.course);
-
-    if (!isOwner && !teacherPerms) {
-        res.status(403);
-        throw new Error('Not authorized to view analytics');
-    }
-
-    // Get all completed attempts
-    const attempts = await QuizAttempt.find({
-        quiz: quiz._id,
-        status: 'completed'
-    }).populate('student', 'name email');
-
-    const totalAttempts = attempts.length;
-    const passedAttempts = attempts.filter(a => a.passed).length;
-    const avgScore = totalAttempts > 0
-        ? Math.round(attempts.reduce((sum, a) => sum + a.percentage, 0) / totalAttempts)
-        : 0;
-    const avgTimeTaken = totalAttempts > 0
-        ? Math.round(attempts.reduce((sum, a) => sum + a.timeTaken, 0) / totalAttempts)
-        : 0;
-
-    // Question-wise stats
-    const questionStats = quiz.questions.map((q, idx) => {
-        const answersForQuestion = attempts.flatMap(a =>
-            a.answers.filter(ans => ans.questionIndex === idx)
-        );
-        const correctCount = answersForQuestion.filter(a => a.isCorrect).length;
-        return {
-            questionIndex: idx,
-            questionText: q.questionText,
-            totalAnswers: answersForQuestion.length,
-            correctCount,
-            correctRate: answersForQuestion.length > 0
-                ? Math.round((correctCount / answersForQuestion.length) * 100)
-                : 0
-        };
+    const getMyAttempts = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const quiz = await findQuiz(db, res, req.params.id);
+        requireTake(res, await courseAccess(db, req, res, quiz.course), quiz);
+        res.json(await quizzes.mine(db, quiz._id, req.user.id));
     });
 
-    // Top performers
-    const studentBest = {};
-    attempts.forEach(a => {
-        const sid = a.student._id.toString();
-        if (!studentBest[sid] || a.percentage > studentBest[sid].percentage) {
-            studentBest[sid] = {
-                student: a.student,
-                percentage: a.percentage,
-                passed: a.passed,
-                timeTaken: a.timeTaken
-            };
-        }
+    const getQuizAnalytics = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const quiz = await findQuiz(db, res, req.params.id);
+        const access = await courseAccess(db, req, res, quiz.course);
+        if (!policy.can.viewAsStaff(access)) fail(res, 403, 'Not authorized to view quiz analytics');
+        res.json(await quizzes.analytics(db, quiz, policy.can.manageStudents(access)));
     });
 
-    const topPerformers = Object.values(studentBest)
-        .sort((a, b) => b.percentage - a.percentage)
-        .slice(0, 10);
+    return { createQuiz, getCourseQuizzes, getQuiz, updateQuiz, deleteQuiz, startQuizAttempt,
+        submitQuizAttempt, getAttemptResult, getMyAttempts, getQuizAnalytics };
+}
 
-    res.json({
-        quizTitle: quiz.title,
-        totalQuestions: quiz.questions.length,
-        passingScore: quiz.passingScore,
-        overview: {
-            totalAttempts,
-            uniqueStudents: Object.keys(studentBest).length,
-            passedAttempts,
-            passRate: totalAttempts > 0 ? Math.round((passedAttempts / totalAttempts) * 100) : 0,
-            avgScore,
-            avgTimeTaken
-        },
-        questionStats,
-        topPerformers,
-        recentAttempts: attempts.slice(-10).reverse()
-    });
-});
-
-module.exports = {
-    createQuiz,
-    getCourseQuizzes,
-    getQuiz,
-    updateQuiz,
-    deleteQuiz,
-    startQuizAttempt,
-    submitQuizAttempt,
-    getAttemptResult,
-    getMyAttempts,
-    getQuizAnalytics
-};
+module.exports = { createQuizController };

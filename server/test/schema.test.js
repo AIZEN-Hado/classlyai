@@ -127,6 +127,9 @@ describe('PostgreSQL schema', { skip: !adminUrl }, () => {
         assert.equal(await refused(attempt('score, total_points', [5, 3])), CHECK, 'a score cannot exceed the total');
         assert.equal(await refused(attempt('status', ['completed'])), CHECK, 'a finished attempt needs a finish time');
         assert.equal(await refused(attempt('status, completed_at', ['in-progress', new Date()])), CHECK);
+        const sameTime = new Date();
+        assert.equal(await refused(attempt('started_at, expires_at', [sameTime, sameTime])), CHECK, 'a deadline follows the start');
+        assert.equal(await refused(attempt('quiz_snapshot', ['[]'])), CHECK, 'snapshots are objects');
         await attempt('status, completed_at, score, total_points', ['completed', new Date(), 2, 3]);
     });
 

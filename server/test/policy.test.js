@@ -109,3 +109,23 @@ test('learner analytics requires active enrollment and course visibility', () =>
         assert.equal(policy.can.readLearnerAnalytics(access({ course: inaccessible, enrolled: true })), false);
     }
 });
+
+test('quiz content, taking and student results use separate permissions', () => {
+    const course = { status: 'Published' };
+    const visibleQuiz = { isActive: true, sectionVisible: true };
+    const learner = access({ course, enrolled: true });
+    const content = access({ course, teacher: teacher({ manage_content: true }) });
+    const manager = access({ course, teacher: teacher({ manage_students: true }) });
+    assert.equal(policy.can.readQuizzes(access({ course })), false);
+    assert.equal(policy.can.readQuizzes(content), true);
+    assert.equal(policy.can.takeQuiz(content, visibleQuiz), false);
+    assert.equal(policy.can.takeQuiz(learner, visibleQuiz), true);
+    assert.equal(policy.can.takeQuiz(learner, { ...visibleQuiz, sectionVisible: false }), false);
+    assert.equal(policy.can.takeQuiz(learner, { ...visibleQuiz, isActive: false }), false);
+    assert.equal(policy.can.takeQuiz({ ...learner, course: { ...course, isAdminBlocked: true } }, visibleQuiz), false);
+    assert.equal(policy.can.manageContent(manager), false);
+    assert.equal(policy.can.readQuizAttempt(manager, false), true);
+    assert.equal(policy.can.readQuizAttempt(content, false), false);
+    assert.equal(policy.can.readQuizAttempt(learner, false), false);
+    assert.equal(policy.can.readQuizAttempt(learner, true), true);
+});

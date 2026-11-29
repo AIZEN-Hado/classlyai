@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useEffectEvent } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../../api/axios';
 import { FaClock, FaCheckCircle, FaTimesCircle, FaArrowLeft, FaArrowRight, FaFlag, FaTrophy, FaRedo, FaCheck, FaTimes } from 'react-icons/fa';
@@ -19,16 +19,20 @@ const QuizTake = () => {
     const [result, setResult] = useState(null);
     const [reviewMode, setReviewMode] = useState(false);
     const [previousAttempt, setPreviousAttempt] = useState(null);
+    const loadQuiz = useEffectEvent(() => checkAndStartQuiz());
+    const submitAtDeadline = useEffectEvent(() => handleSubmit(true));
 
     useEffect(() => {
-        checkAndStartQuiz();
+        loadQuiz();
     }, [quizId]);
 
     // Timer effect
     useEffect(() => {
         if (!quiz?.timeLimit || !attempt || result || reviewMode) return;
 
-        const endTime = new Date(attempt.startedAt).getTime() + (quiz.timeLimit * 60 * 1000);
+        const endTime = attempt.expiresAt
+            ? new Date(attempt.expiresAt).getTime()
+            : new Date(attempt.startedAt).getTime() + (quiz.timeLimit * 60 * 1000);
 
         const interval = setInterval(() => {
             const remaining = Math.max(0, endTime - Date.now());
@@ -36,7 +40,7 @@ const QuizTake = () => {
 
             if (remaining <= 0) {
                 clearInterval(interval);
-                handleSubmit(true);
+                submitAtDeadline();
             }
         }, 1000);
 
@@ -55,9 +59,9 @@ const QuizTake = () => {
 
                 if (passedAttempt) {
                     // User has passed, load review mode
-                    const quizRes = await api.get(`/quizzes/${quizId}`);
-                    setQuiz(quizRes.data);
-                    setPreviousAttempt(passedAttempt);
+                    const review = await api.get(`/quizzes/attempts/${passedAttempt._id}`);
+                    setQuiz(review.data.quiz);
+                    setPreviousAttempt(review.data);
                     setReviewMode(true);
                     setLoading(false);
                     return;
@@ -119,6 +123,9 @@ const QuizTake = () => {
             showSuccess(res.data.result.passed ? 'Quiz passed' : 'Quiz submitted');
         } catch (error) {
             showError(error, 'Failed to submit quiz');
+            if (error.response?.data?.code === 'QUIZ_TIMED_OUT') {
+                navigate(`/course/${courseId}?tab=quizzes`);
+            }
         } finally {
             setSubmitting(false);
         }
@@ -146,13 +153,13 @@ const QuizTake = () => {
     const handleRetake = async () => {
         try {
             setLoading(true);
+            const res = await api.post(`/quizzes/${quizId}/start`);
             setReviewMode(false);
             setPreviousAttempt(null);
             setAnswers({});
             setCurrentIndex(0);
             setResult(null);
 
-            const res = await api.post(`/quizzes/${quizId}/start`);
             setQuiz(res.data.quiz);
             setAttempt(res.data.attempt);
         } catch (error) {

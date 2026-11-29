@@ -10,7 +10,7 @@ async function loadAccess(db, user, courseId) {
         SELECT course.id, course.owner_id AS "ownerId", course.title, course.status, course.is_admin_blocked AS "isAdminBlocked",
             course.allow_student_broadcasts AS "allowStudentBroadcasts", course.allow_student_uploads AS "allowStudentUploads",
             course.allow_peer_progress AS "allowPeerProgress", course.allow_student_ai AS "allowStudentAI",
-            course.notify_new_content AS "notifyNewContent", course.completed_status AS "completedStatus",
+            course.notify_new_content AS "notifyNewContent", course.notify_new_quiz AS "notifyNewQuiz", course.completed_status AS "completedStatus",
             teacher.course_id IS NOT NULL AS "isTeacher", teacher.manage_content, teacher.manage_students, teacher.full_access, teacher.manage_teachers,
             enrollment.student_id IS NOT NULL AS enrolled
         FROM classly.courses AS course

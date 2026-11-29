@@ -30,7 +30,10 @@ const can = {
     viewAsStaff: isStaff,
     readLearnerAnalytics: access => access.enrolled && canReadCourse(access, access.course),
     readResources: access => isStaff(access) || (access.enrolled && canReadCourse(access, access.course)),
-    editResource: (access, isUploader) => can.manageContent(access) || (isUploader && can.readResources(access))
+    editResource: (access, isUploader) => can.manageContent(access) || (isUploader && can.readResources(access)),
+    readQuizzes: access => isStaff(access) || (access.enrolled && isPublished(access.course)),
+    takeQuiz: (access, quiz) => access.enrolled && quizVisibleToLearners(access.course, quiz),
+    readQuizAttempt: (access, ownAttempt) => ownAttempt || permissionsOf(access).manage_students
 };
 
 // Only the owner and admins may hand out full access or the right to manage teachers, so a teacher cannot promote themselves.
@@ -46,7 +49,9 @@ function visibleCurriculum(access, sections) {
         .filter(section => section.lectures.length > 0 || access.enrolled);
 }
 
-const canReadCourse = (access, course) => isStaff(access) || (course.status === 'Published' && !course.isAdminBlocked);
+const isPublished = course => course.status === 'Published' && !course.isAdminBlocked;
+const canReadCourse = (access, course) => isStaff(access) || isPublished(course);
+const quizVisibleToLearners = (course, quiz) => isPublished(course) && quiz.isActive && quiz.sectionVisible;
 
 function resourceUploaderRole(access) {
     if (can.manageContent(access)) return 'teacher';
@@ -64,5 +69,5 @@ function lectureDenial(access, lecture, section) {
 
 module.exports = {
     roles, isAdmin, isInstructor, permissionNames, allPermissions, noPermissions,
-    permissionsOf, can, canGrantSensitivePermissions, visibleCurriculum, canReadCourse, lectureDenial, resourceUploaderRole
+    permissionsOf, can, canGrantSensitivePermissions, visibleCurriculum, canReadCourse, lectureDenial, resourceUploaderRole, quizVisibleToLearners
 };
