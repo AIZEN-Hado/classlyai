@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Publishes this checkout through Tailscale Funnel: scripts/public.sh start | stop | status
 # Needs tailscale and tailscaled (TAILSCALE_BIN_DIR if they are not on PATH). tailscaled runs in userspace mode, so no root.
-# The public copy uses its own empty database, never the one with demo accounts: put its DATABASE_URL and DATABASE_URL_DIRECT in server/.env.public (git-ignored).
-# First time only: scripts/public.sh migrate, scripts/public.sh login, open the link it prints, then enable Funnel when `start` says so.
+# It uses the database in server/.env (or CLASSLYAI_ENV_FILE), the same one as development, demo accounts included.
+# First time only: scripts/public.sh login, open the link it prints, then enable Funnel when `start` says so.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 STATE="${CLASSLYAI_TAILSCALE_DIR:-$HOME/.local/state/classlyai-tailscale}"
 PORT="${CLASSLYAI_PORT:-5001}"
-ENVFILE="${CLASSLYAI_ENV_FILE:-server/.env.public}"
-[ -f "$ENVFILE" ] || { echo "Missing $ENVFILE. Create an empty Neon database and put its DATABASE_URL and DATABASE_URL_DIRECT there." >&2; exit 1; }
+ENVFILE="${CLASSLYAI_ENV_FILE:-server/.env}"
+[ -f "$ENVFILE" ] || { echo "Missing $ENVFILE with DATABASE_URL and DATABASE_URL_DIRECT." >&2; exit 1; }
 BIN="${TAILSCALE_BIN_DIR:+$TAILSCALE_BIN_DIR/}"
 ts() { "${BIN}tailscale" --socket="$STATE/tailscaled.sock" "$@"; }
 mkdir -p "$STATE"
