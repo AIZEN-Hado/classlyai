@@ -6,23 +6,13 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
-    "db:check": "node --env-file-if-exists=.env db/check.js",
-    "db:migrate": "node --env-file-if-exists=.env db/migrate.js",
-    "db:seed": "node --env-file-if-exists=.env db/seed.js",
-    "classlyai:start": "node --env-file-if-exists=.env classlyai/index.js",
-    "classlyai:worker": "node --env-file-if-exists=.env classlyai/worker.js",
-    "test:classlyai": "node --test 'classlyai/**/*.test.js'",
-    "eval:classlyai": "node --env-file-if-exists=.env classlyai/eval/run.js",
-    "eval:models": "node classlyai/eval/models.js",
-    "export:labels": "node --env-file-if-exists=.env classlyai/ml/export-labels.js",
-    "user:reset-password": "node --env-file-if-exists=.env db/reset-password.js"
+    "db:migrate": "node --env-file-if-exists=.env db/migrate.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "@huggingface/transformers": "^3.7.6",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^17.2.3",

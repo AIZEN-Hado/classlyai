@@ -1,0 +1,12 @@
+{
+  "name": "ml",
+  "private": true,
+  "description": "Trained models (grader, reranker), their training code and data, and the ONNX loader.",
+  "type": "commonjs",
+  "scripts": {
+    "check": "node check.js"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.7.6"
+  }
+}
