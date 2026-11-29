@@ -187,7 +187,7 @@ const Navbar = () => {
                             <FaGraduationCap size={18} />
                         </div>
                         <span className="text-lg font-semibold text-zinc-900 dark:text-white">
-                            Skill Path
+                            Classly
                         </span>
                     </Link>
 

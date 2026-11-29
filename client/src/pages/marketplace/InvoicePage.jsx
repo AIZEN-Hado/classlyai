@@ -118,7 +118,7 @@ const InvoicePage = () => {
                     <div className="px-8 pt-8 pb-6">
                         <div className="flex items-start justify-between">
                             <div>
-                                <h2 className="text-2xl font-semibold text-zinc-900 dark:text-white">Skill Path</h2>
+                                <h2 className="text-2xl font-semibold text-zinc-900 dark:text-white">Classly</h2>
                                 <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">Course marketplace</p>
                             </div>
                             <div className="text-right">

@@ -174,10 +174,10 @@ const StudentCourseDetails = () => {
     // Set Document Title
     useEffect(() => {
         if (course) {
-            document.title = `Skill Path | ${course.title}`;
+            document.title = `Classly | ${course.title}`;
         }
         return () => {
-            document.title = 'Skill Path';
+            document.title = 'Classly';
         };
     }, [course]);
 
