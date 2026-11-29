@@ -8,7 +8,8 @@
     "dev": "nodemon index.js",
     "db:migrate": "node --env-file-if-exists=.env db/migrate.js",
     "test": "node --test 'test/**/*.test.js'",
-    "user:make-admin": "node --env-file-if-exists=.env db/make-admin.js"
+    "user:make-admin": "node --env-file-if-exists=.env db/make-admin.js",
+    "test:db": "node --env-file-if-exists=.env test/run.js"
   },
   "keywords": [],
   "author": "",

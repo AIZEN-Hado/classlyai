@@ -1,66 +1,56 @@
 # Session handoff
 
-Use this file as the current checkpoint.
+The current checkpoint. Read [AGENTS.md](../AGENTS.md) for the working rules and commands, and [porting-guide.md](porting-guide.md) before moving any code.
 
 ## Status
 
 | Item | State |
 | --- | --- |
-| Product | The original Classly (Skill Path): React client, Express API, currently on MongoDB. |
-| Direction | Improve the original and move it to PostgreSQL on Neon; see [roadmap.md](roadmap.md). |
-| Phase | Phase 1 (untangle) finished. Phase 2 (PostgreSQL) in progress: schema done; users, sessions and authentication moved (step 1 of 7); the other controllers still use Mongoose. |
-| Models | `ml/` holds the fine-tuned grader and reranker. `npm run check --prefix ml` reproduces the recorded blind-set result (35 of 40 exact scores, 2 false full-credit cases). |
-| Database | A Neon database exists and its URLs are in the ignored `server/.env`. It still contains the earlier experiment's `classlyai` schema, demo accounts and demo courses. They are unused and should be dropped once the new schema is in place, on the owner's say-so. |
-| Git | Remote `classlyai` (`main` tracks `classlyai/main`). Tag `classlyai-snapshot` marks the full earlier ClasslyAI application. The user runs the commit and push commands. |
+| Product | The original Classly (Skill Path): React client, Express API. |
+| Direction | Improve it and move it from MongoDB to PostgreSQL on Neon, one domain at a time, keeping the API the client uses. See [roadmap.md](roadmap.md). |
+| Phase | Phase 2, the PostgreSQL move: steps 1, 2 and 3a of 7 are done. |
+| Server can start? | **No.** About a third of the controllers still use Mongoose and need MongoDB. Each port is proved by tests against PostgreSQL; the whole server runs again at step 7. |
+| Tests | 40 server tests pass (auth 8, courses 9, progress 7, schema 9, policy 7): `npm run test:db --prefix server`. |
+| Database | The owner's Neon database has the six migrations applied (schema `classly`: 32 tables, 1 view; history in `public.schema_migrations`). It also still holds the earlier experiment's `classlyai` schema (20 tables) and three demo accounts. They are unused; drop them only on the owner's say-so. |
+| Models | `ml/` holds the fine-tuned grader and reranker. `npm run check --prefix ml` reproduces the recorded result (35 of 40 exact scores, 2 false full-credit cases). |
+| Git | Remote `classlyai`. Tag `classlyai-snapshot` marks the earlier ClasslyAI experiment (complete and runnable). The user runs all Git commands. |
 
-## What the repository was, and what changed
+## Done
 
-The tree held two applications side by side. The earlier experiment, ClasslyAI (PostgreSQL, accounts, announcements, tutor, assignments, the Aurora UI), was removed from the main tree by the owner's decision. It is complete at `git checkout classlyai-snapshot`. Its useful ideas are in the roadmap (Phase 3) and its trained models are in `ml/`.
+- **Schema** (`server/db/migrations/001` to `006`): users, warnings and revocable sessions; courses, statuses, sections, lectures, co-teachers, enrolments, lecture progress, resources, comments; quizzes, questions, attempts, answers; reviews and votes, coupons, purchases, invoice counter, Stripe events, payouts, bank details; notifications, broadcasts, activity log, chat. Tested in `server/test/schema.test.js`.
+- **Step 1, users and sessions.** `server/data/{users,sessions,pool}.js`, `server/auth/{tokens,policy}.js`, `authController`, `authMiddleware`, `authRoutes`. Sessions are opaque random tokens sent as `Authorization: Bearer`, stored as a SHA-256 hash, 30 days, revocable. Sign-up always creates a student (the original let anyone register as admin); the first admin comes from `npm run user:make-admin`.
+- **Step 2, courses.** `server/data/{access,courses,curriculum,enrollments,teachers,notifications}.js`, `middleware/courseAccess.js`, controllers `courses`, `curriculum`, `enrollment`, `courseTeacher`, routes in `courseCoreRoutes.js`. Course-level rules are pure functions in `auth/policy.js`.
+- **Step 3a, progress.** `data/{progress,comments,activities}.js`, `progressController`, `middleware/activityLogger.js`, routes in `courseCoreRoutes.js`, migration 006. Covers lecture progress and revision bookmarks, comments, peer progress, teacher views, learner stats and the activity log.
 
-`server/db/postgres.js` (connection pool) and `server/db/migrate.js` (migration runner) were kept. The runner still names its tracking table `public.classlyai_schema_migrations`; adapt it in Phase 2. `server/db/migrations/` is empty.
+Security and correctness problems found in the original and fixed so far (each has a test): anyone could register as admin; sign-in revealed which accounts were blocked; a password change left other sessions open; the list-all-courses endpoint exposed every course; the course page leaked every lecture link to anyone with the course id; a co-teacher could add lectures but not edit them; course search built regular expressions from input; students could turn a course into a paid listing; deleting a sold course erased sales; lecture comments had no access check; streaks and the activity chart were always empty; teachers received students' private notes; classmates saw each other's emails; the activity log recorded failed requests and unfiltered bodies; any user's identity could be looked up through the activity endpoint.
 
-## Phase 2 progress
+## What is left
 
-**Schema (done, tested).** `server/db/migrations/001` to `005` define the `classly` schema: users, warnings and revocable sessions; courses with statuses, sections, lectures, co-teachers, enrolments, lecture progress and resources; quizzes, questions, attempts and answers; reviews and votes, coupons, purchases, invoice counter, Stripe events, payouts and bank details; notifications, broadcasts, activity log and chat conversations. The migration runner now tracks history in `public.schema_migrations`. `server/test/schema.test.js` builds a throwaway database, applies the migrations and checks that bad data is refused and cascades behave (9 tests pass). Run it with `TEST_DATABASE_URL` set to a server where the role can create databases. The migrations have not been applied to the owner's Neon database yet: `npm run db:migrate --prefix server`.
-
-Decisions made while designing it, open to objection:
-
-- The hosted-AI tables (`TeacherAIConfig`, a conversation's "use instructor key") are not carried over, following the handoff's rule of no hosted LLM calls. The AI routes will answer that they are being replaced until the local tutor lands in Phase 3.
-- `enrollmentCount` and the stored rating are computed (`classly.course_stats` view), not stored. "Helpful" on a review is one vote per person (`review_votes`).
-- Invoice numbers come from a per-year counter (`next_invoice_number()`), not from "last invoice plus one", which could repeat under concurrency. Stripe events are recorded once each, so a repeated delivery cannot fulfil an order twice.
-- Bank account numbers are still plain text, as in the original, and uploaded files are stored inline. Both are flagged in the migrations as hardening steps.
-- The original server cannot run until the data layer is finished, because it needs MongoDB. Domains are migrated in dependency order and verified by tests against PostgreSQL, not by running the whole app, until the last step.
-
-**Step 1, users and sessions (done, tested).** `server/data/` holds the SQL (`users.js`, `sessions.js`, `pool.js`), `server/auth/` the token helpers and `policy.js` (admin and instructor checks, the one place roles are decided). `authMiddleware`, `authController` and `authRoutes` now run on PostgreSQL with the same API the React client already uses (`_id`, `token`, `warnings`). Sessions are opaque random tokens sent as `Authorization: Bearer`, stored only as a SHA-256 hash, 30 days, revocable. The client's sign-out now calls `POST /api/auth/logout`. 19 server tests pass (`npm test --prefix server` with `TEST_DATABASE_URL` set; the database tests skip without it).
-
-Problems found in the original and fixed in this step:
-
-- **Anyone could register as admin**: `registerUser` took `role` from the request body. Sign-up now ignores it; everyone starts as a student. An admin promotes people (`POST /api/admin/users/:id/role`), and the first admin is made with `npm run user:make-admin --prefix server -- someone@example.com`.
-- Sign-in told strangers which accounts were blocked; it now checks the password first. A wrong password and an unknown account give the same answer.
-- A password change now signs out every other session.
-- Google sign-in links an existing account only when Google says the email is verified.
-- Not-allowed was returned as 401, which the client reads as "session expired"; admin and instructor denials are now 403.
-- Password rule: at least 8 characters (the original had none). Per-address limits loosened to 10 sign-ins per 15 minutes and 20 sign-ups an hour, so a classroom on one connection is not locked out.
-
-Role model, unchanged from the original: a global role (student, instructor, admin) plus per-course ownership and co-teacher permissions. Instructors sell courses and run coupons and payouts. Anyone may run a private course.
-
-**Order of the remaining data-layer work.** (1) users, sessions and the authorization policy, replacing the JWT (done); (2) courses, sections, lectures, teachers and enrolment; (3) progress, resources and the activity log; (4) quizzes and attempts; (5) reviews, the marketplace, coupons and purchases with idempotent Stripe handling; (6) notifications, broadcasts and chat; (7) remove Mongoose and run the client against the whole API.
-
-## Next action
-
-Apply the migrations to the owner's Neon database (`npm run db:migrate --prefix server`) if not done. Then step 2: read `server/controllers/courseController.js`, `courseTeacherController.js`, `instructorController.js` and `server/middleware/ownershipMiddleware.js` (437 lines, the course-level authorization), and move courses, sections, lectures, co-teachers and enrolment to PostgreSQL. The ownership checks become functions in `server/auth/policy.js` with tests.
+| Step | Files still on Mongoose (lines) | Notes |
+| --- | --- | --- |
+| **3b** analytics and resources | `controllers/courseController.js` handlers `getCourseAnalytics`, `getStudentProgressDetail`, `getMyAnalytics` (619 total, also holds `getLectureTelegram` and the AI toggles); `resourceController.js` (370); `activityController.js` (173) | Compute analytics in SQL from `lecture_progress`, `enrollments` and `activities`; the original loads everything into memory. Same shapes as the client reads (`client/src/pages/course/CourseAnalytics.jsx`, `StudentAnalytics.jsx`, `StudentProgressDetail.jsx`). Resources store files inline as text (`file_data`): cap sizes, check the uploader's role, enforce `allow_student_uploads`. Do not return teachers' private notes. |
+| **4** quizzes | `quizController.js` (525) | Tables exist (`quizzes`, `quiz_questions`, `quiz_attempts`, `quiz_attempt_answers`). Do not send correct answers to students before they submit; enforce attempts allowed and the time limit on the server; score on the server; activity logged for start and submit. |
+| **5** reviews, marketplace, coupons, purchases | `reviewController.js` (236), `marketplaceController.js` (208), `couponController.js` (216), `purchaseController.js` (391), `instructorController.js` (386), `services/invoiceService.js` (145), `config/stripe.js` | The Stripe webhook must be idempotent through `classly.stripe_events`. Invoice numbers come from `classly.next_invoice_number()`. Invoices are public by number in the original: make them private to the buyer, the instructor and admins. Coupon use must be counted atomically and respect `max_uses`. Ratings and enrolment counts come from the `classly.course_stats` view. Payouts and bank details (account numbers are plain text; encrypt them with a key held outside the database). A purchase enrols the buyer. |
+| **6** notifications, broadcasts, admin | `notificationController.js` (187), `broadcastController.js` (228), `adminController.js` (462) | Notification triggers already write to `classly.notifications` through `data/notifications.js`. Admin: user listing, blocking and warnings, role changes, course blocking, and impersonation (security-sensitive; log it and review whether it should exist). The broadcast permission check is in `middleware/ownershipMiddleware.js`. `GET /api/activities` (admin feed) is in `activityController.js`. |
+| **7** finish | `aiController.js` (180), `studentAiController.js` (318), `services/aiService.js` (276), `utils/encryption.js`, `middleware/ownershipMiddleware.js` (437), `models/` (19 files), `config/db.js`, `index.js` | Replace the AI chat with the local tutor from `ml/` (no hosted LLM calls and no instructor API keys; the schema deliberately has no table for them). `getLectureTelegram` hands the Telegram bot session to anyone who can view a lecture: replace it with a proxy or remove it. Then delete `models/`, `config/db.js`, `ownershipMiddleware.js` and the `mongoose` dependency; rewire `index.js` (pool, `activityLogger`, `trust proxy`, a startup check, routes), update `.env.example` and the README, and run the client against the whole API (it has never been run against the PostgreSQL server). |
 
 ## Decided
 
-- There is no data in MongoDB. The PostgreSQL schema starts fresh and there is no import.
+- There is no data in MongoDB, so the schema starts fresh and there is no import.
+- Hosted AI keys are not carried over (the handoff's rule: no hosted LLM calls).
+- Counts and ratings are computed, not stored. A review's "helpful" is one vote per person.
+- Sessions are bearer tokens in the client's `localStorage`, as before. Moving to httpOnly cookies is a later hardening step that needs client changes.
+- The role model is the original's: a global role (student, instructor, admin) plus per-course ownership and co-teacher permissions. Instructors sell courses and run coupons and payouts. Anyone may run a private course.
 
 ## Open questions for the owner
 
-- Product name: the code and README say Skill Path; an upstream branch (`feature/rebrand-classlyai`) renames it. Pick one before UI work.
+- Product name: the code says Skill Path and an upstream branch (`feature/rebrand-classlyai`) renames it. Decide before UI work.
 - When to drop the earlier experiment's tables and demo accounts from the Neon database.
+- Real email (confirmation, password reset) needs a mail provider; there is none in this codebase yet.
+- The 23 unmerged upstream feature branches (`git branch -r`): review them after step 7 and decide which to bring in.
 
 ## Rules that carry over
 
-- Runpod budget: about $0.31 of a $1 cumulative cap remains. Check the balance before renting anything (see `ml/TRAINING-LOG.md`).
+- Runpod budget: about $0.31 of a $1 cumulative cap remains. Check the balance before renting anything (see `ml/TRAINING-LOG.md`). Use low or medium reasoning effort for delegated agents.
 - All labels behind the models are synthetic. Marks are advisory until instructors review real answers.
 - Secrets stay in ignored environment files.

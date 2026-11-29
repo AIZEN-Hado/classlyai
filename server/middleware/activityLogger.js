@@ -1,137 +1,76 @@
-const Activity = require('../models/Activity');
+const { isId } = require('../data/access');
+const activities = require('../data/activities');
+const { getPool } = require('../data/pool');
 
-const activityLogger = async (req, res, next) => {
-    // We use 'finish' to ensure we capture the outcome and any user set during the request (e.g. Login)
-    res.on('finish', async () => {
-        try {
-            // 1. Only log state-changing methods
-            if (!['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) {
-                return;
-            }
-
-            // 2. Identify User
-            // check req.user (from protect middleware) OR res.locals.user (from authController)
-            const user = req.user || res.locals.user;
-            if (!user) return; // Don't log anonymous actions
-
-            const userId = user._id || user.id;
-
-            // 3. Prepare Event Data (Body)
-            let eventData = { ...req.body };
-
-            // Sanitize sensitive fields
-            if (eventData.password) delete eventData.password;
-            if (eventData.token) delete eventData.token;
-            if (eventData.sections) delete eventData.sections; // sections too large for logs
-
-            const url = req.originalUrl;
-
-            // 4. Determine Action Context (heuristic)
-            let action = '';
-            let details = '';
-            let lectureId = null;
-
-            // Auth
-            if (url.includes('/auth/google')) { action = 'Login'; details = 'User logged in via Google'; }
-            else if (url.includes('/impersonate')) { action = 'Impersonated'; details = `Admin logged in as ${eventData.email || 'a user'}`; }
-            else if (url.includes('/login')) { action = 'Login'; details = 'User logged in'; }
-            else if (url.includes('/register')) { action = 'Registered'; details = 'User registered'; }
-            else if (url.includes('/updatepassword')) { action = 'Password Updated'; details = 'User updated password'; }
-            else if (url.includes('/auth/profile')) { action = 'Profile Updated'; details = 'Updated profile information'; }
-            // Course management
-            else if (url.includes('/enroll') && req.method === 'DELETE') { action = 'Unenrolled'; details = 'Student removed from course'; }
-            else if (url.includes('/enroll')) { action = 'Enrolled'; details = 'Enrolled in course'; }
-            else if (url.includes('/comments')) { action = 'Comment'; details = 'Added a comment on a lecture'; }
-            else if (url.match(/\/lectures\/[a-f0-9]{24}\/progress/i)) { action = 'Status Updated'; details = `Lecture progress updated`; }
-            else if (url.match(/\/lectures\/[a-f0-9]{24}\/toggle-revision/i)) { action = 'Revision Toggled'; details = 'Toggled revision bookmark on a lecture'; }
-            else if (url.match(/\/lectures\/[a-f0-9]{24}$/i) && req.method === 'PUT') { action = 'Lecture Updated'; details = `Updated lecture${eventData.title ? ': ' + eventData.title : ''}`; }
-            else if (url.match(/\/lectures\/[a-f0-9]{24}$/i) && req.method === 'DELETE') { action = 'Lecture Deleted'; details = 'Deleted a lecture'; }
-            else if (url.match(/\/sections\/[a-f0-9]{24}\/lectures/i)) { action = 'Lecture Added'; details = `Added new lecture${eventData.title ? ': ' + eventData.title : ''}`; }
-            else if (url.match(/\/sections\/[a-f0-9]{24}$/i) && req.method === 'PUT') { action = 'Section Updated'; details = `Updated section${eventData.title ? ': ' + eventData.title : ''}`; }
-            else if (url.match(/\/sections\/[a-f0-9]{24}$/i) && req.method === 'DELETE') { action = 'Section Deleted'; details = 'Deleted a section'; }
-            else if (url.match(/\/sections$/i) && req.method === 'POST') { action = 'Section Added'; details = `Added new section${eventData.title ? ': ' + eventData.title : ''}`; }
-            else if (url.match(/\/courses\/[a-f0-9]{24}$/i) && req.method === 'PUT') { action = 'Course Updated'; details = 'Updated course settings'; }
-            else if (url.match(/\/courses\/[a-f0-9]{24}$/i) && req.method === 'DELETE') { action = 'Course Deleted'; details = 'Deleted a course'; }
-            else if (url.match(/\/courses$/i) && req.method === 'POST') { action = 'Course Created'; details = `Created new course${eventData.title ? ': ' + eventData.title : ''}`; }
-            // Teachers
-            else if (url.includes('/teachers') && req.method === 'POST') { action = 'Teacher Added'; details = 'Added a teacher to the course'; }
-            else if (url.includes('/teachers/leave')) { action = 'Teacher Left'; details = 'Left the course as teacher'; }
-            else if (url.includes('/teachers') && req.method === 'DELETE') { action = 'Teacher Removed'; details = 'Removed a teacher from the course'; }
-            else if (url.includes('/teachers') && req.method === 'PUT') { action = 'Teacher Updated'; details = 'Updated teacher permissions'; }
-            // Broadcasts
-            else if (url.includes('/broadcasts') && url.includes('/mark-read')) { action = 'Broadcast Read'; details = 'Marked announcements as read'; }
-            else if (url.includes('/broadcasts') && url.includes('/settings')) { action = 'Broadcast Settings'; details = 'Updated broadcast settings'; }
-            else if (url.includes('/broadcasts') && req.method === 'POST') { action = 'Broadcast Created'; details = `Sent announcement${eventData.title ? ': ' + eventData.title : ''}`; }
-            else if (url.includes('/broadcasts') && req.method === 'PUT') { action = 'Broadcast Updated'; details = 'Updated an announcement'; }
-            else if (url.includes('/broadcasts') && req.method === 'DELETE') { action = 'Broadcast Deleted'; details = 'Deleted an announcement'; }
-            // Quizzes
-            else if (url.includes('/quizzes') && url.includes('/start')) { action = 'Quiz Started'; details = 'Started a quiz attempt'; }
-            else if (url.includes('/quizzes') && url.includes('/submit')) { action = 'Quiz Submitted'; details = 'Submitted a quiz'; }
-            else if (url.includes('/quizzes') && req.method === 'POST') { action = 'Quiz Created'; details = `Created new quiz${eventData.title ? ': ' + eventData.title : ''}`; }
-            else if (url.includes('/quizzes') && req.method === 'PUT') { action = 'Quiz Updated'; details = 'Updated a quiz'; }
-            else if (url.includes('/quizzes') && req.method === 'DELETE') { action = 'Quiz Deleted'; details = 'Deleted a quiz'; }
-            // Resources
-            else if (url.includes('/resources') && url.includes('/toggle-student-uploads')) { action = 'Resource Settings'; details = 'Toggled student upload permission'; }
-            else if (url.includes('/resources') && req.method === 'POST') { action = 'Resource Uploaded'; details = `Uploaded a resource${eventData.title ? ': ' + eventData.title : ''}`; }
-            else if (url.includes('/resources') && req.method === 'DELETE') { action = 'Resource Deleted'; details = 'Deleted a resource'; }
-            // Admin actions
-            else if (url.includes('/warn')) { action = 'User Warned'; details = 'Sent a warning to a user'; }
-            else if (url.includes('/block') && url.includes('/users')) { action = 'User Blocked'; details = 'Blocked a user'; }
-            else if (url.includes('/unblock') && url.includes('/users')) { action = 'User Unblocked'; details = 'Unblocked a user'; }
-            else if (url.includes('/role')) { action = 'Role Changed'; details = 'Changed a user role'; }
-            else if (url.includes('/block') && url.includes('/courses')) { action = 'Course Blocked'; details = 'Blocked a course'; }
-            else if (url.includes('/unblock') && url.includes('/courses')) { action = 'Course Unblocked'; details = 'Unblocked a course'; }
-            // Notifications
-            else if (url.includes('/notifications') && url.includes('/send')) { action = 'Notification Sent'; details = `Sent notification${eventData.title ? ': ' + eventData.title : ''}`; }
-            else if (url.includes('/notifications') && url.includes('/settings')) { action = 'Notification Settings Updated'; details = 'Updated notification trigger settings'; }
-            else if (url.includes('/notifications') && url.includes('/mark-all-read')) { action = 'Notifications Read'; details = 'Marked all notifications as read'; }
-            else if (url.includes('/notifications') && url.includes('/read')) { action = 'Notification Read'; details = 'Marked a notification as read'; }
-            else if (url.includes('/notifications') && req.method === 'DELETE') { action = 'Notification Deleted'; details = 'Deleted a notification'; }
-
-            // Extract lecture ID from URL pattern /lectures/:id
-            const lectureMatch = url.match(/\/lectures\/([a-f0-9]{24})/i);
-            if (lectureMatch) lectureId = lectureMatch[1];
-
-            // 5. Construct Log
-            const logData = {
-                user: userId,
-                action: action || req.method,
-                method: req.method,
-                url: req.originalUrl,
-                data: eventData,
-                details: details || action || `${req.method} action performed`
-            };
-
-            if (lectureId) logData.lecture = lectureId;
-
-            // Link to Course - extract from URL params, body, or parse from URL
-            let courseId = req.body?.courseId || req.body?.course || req.params?.id || req.params?.courseId || res.locals.course?._id;
-
-            // Fallback: extract course ID from URL pattern /courses/:id
-            if (!courseId && url.includes('/courses/')) {
-                const match = url.match(/\/courses\/([a-f0-9]{24})/i);
-                if (match) courseId = match[1];
-            }
-
-            if (courseId) logData.course = courseId;
-
-            // Override from Controller
-            if (res.locals.activity) {
-                if (res.locals.activity.skip) return;
-                if (res.locals.activity.action) logData.action = res.locals.activity.action;
-                if (res.locals.activity.details) logData.details = res.locals.activity.details;
-                if (res.locals.activity.course) logData.course = res.locals.activity.course;
-                if (res.locals.activity.lecture) logData.lecture = res.locals.activity.lecture;
-            }
-
-            await Activity.create(logData);
-
-        } catch (err) {
-            console.error('Activity Logger Error:', err.message);
-        }
-    });
-
-    next();
+// Keys that must never reach the audit trail, wherever they appear in a request body.
+const secretKeys = new Set(['password', 'currentpassword', 'newpassword', 'token', 'code', 'apikey', 'accountnumber', 'ifsccode', 'upiid', 'paypalemail', 'stripeaccountid']);
+const redact = value => {
+    if (Array.isArray(value)) return value.map(redact);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'sections' && !secretKeys.has(key.toLowerCase())).map(([key, inner]) => [key, redact(inner)]));
 };
 
-module.exports = activityLogger;
+const id = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const named = title => (title ? `: ${title}` : '');
+
+// What each request means, in the order the checks apply. A route that records its own entry sets res.locals.activity.skip.
+function describe(url, method, body) {
+    const is = pattern => new RegExp(pattern, 'i').test(url);
+    const rules = [
+        [() => url.includes('/auth/google'), 'Login', 'User logged in via Google'],
+        [() => url.includes('/impersonate'), 'Impersonated', `Admin logged in as ${body.email || 'a user'}`],
+        [() => url.includes('/login'), 'Login', 'User logged in'],
+        [() => url.includes('/register'), 'Registered', 'User registered'],
+        [() => url.includes('/logout'), 'Logout', 'User signed out'],
+        [() => url.includes('/updatepassword'), 'Password Updated', 'User updated password'],
+        [() => url.includes('/auth/profile'), 'Profile Updated', 'Updated profile information'],
+        [() => url.includes('/enroll') && method === 'DELETE', 'Unenrolled', 'Student removed from course'],
+        [() => url.includes('/enroll'), 'Enrolled', 'Enrolled in course'],
+        [() => is(`/lectures/${id}$`) && method === 'PUT', 'Lecture Updated', `Updated lecture${named(body.title)}`],
+        [() => is(`/lectures/${id}$`) && method === 'DELETE', 'Lecture Deleted', 'Deleted a lecture'],
+        [() => is(`/sections/${id}/lectures`), 'Lecture Added', `Added new lecture${named(body.title)}`],
+        [() => is(`/sections/${id}$`) && method === 'PUT', 'Section Updated', `Updated section${named(body.title)}`],
+        [() => is(`/sections/${id}$`) && method === 'DELETE', 'Section Deleted', 'Deleted a section'],
+        [() => is('/sections$') && method === 'POST', 'Section Added', `Added new section${named(body.title)}`],
+        [() => is(`/courses/${id}$`) && method === 'PUT', 'Course Updated', 'Updated course settings'],
+        [() => is(`/courses/${id}$`) && method === 'DELETE', 'Course Deleted', 'Deleted a course'],
+        [() => is('/courses$') && method === 'POST', 'Course Created', `Created new course${named(body.title)}`],
+        [() => url.includes('/teachers/leave'), 'Teacher Left', 'Left the course as teacher'],
+        [() => url.includes('/teachers') && method === 'POST', 'Teacher Added', 'Added a teacher to the course'],
+        [() => url.includes('/teachers') && method === 'DELETE', 'Teacher Removed', 'Removed a teacher from the course'],
+        [() => url.includes('/teachers') && method === 'PUT', 'Teacher Updated', 'Updated teacher permissions']
+    ];
+    const match = rules.find(([test]) => test());
+    return match ? { action: match[1], details: match[2] } : { action: method, details: `${method} action performed` };
+}
+
+// Writes one audit entry for each successful request that changes something. Failed requests are not recorded: they did not happen.
+function createActivityLogger(getDb) {
+    return (req, res, next) => {
+        res.on('finish', async () => {
+            try {
+                if (!['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method) || res.statusCode >= 400) return;
+                const user = req.user || res.locals.user;
+                if (!user || res.locals.activity?.skip) return;
+
+                const body = redact(req.body && typeof req.body === 'object' ? req.body : {});
+                const url = req.originalUrl;
+                const { action, details } = describe(url, req.method, body);
+                const override = res.locals.activity ?? {};
+                const lectureId = override.lecture ?? url.match(new RegExp(`/lectures/(${id})`, 'i'))?.[1] ?? null;
+                const courseCandidates = [override.course, url.match(new RegExp(`/courses/(?!lectures)(${id})`, 'i'))?.[1]];
+                await activities.record(getDb(), {
+                    userId: user.id, courseId: courseCandidates.find(isId) ?? null, lectureId,
+                    action: override.action ?? action, method: req.method, url, data: body, details: override.details ?? details
+                });
+            } catch (error) {
+                console.error('Activity logger failed.', error.code ?? error.message);
+            }
+        });
+        next();
+    };
+}
+
+module.exports = createActivityLogger(getPool);
+module.exports.createActivityLogger = createActivityLogger;
+module.exports.redact = redact;

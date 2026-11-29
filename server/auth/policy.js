@@ -1,11 +1,59 @@
 // Who may do what, in one place. Routes and controllers ask here instead of comparing roles themselves.
-// Course-level rules (owner, co-teacher permissions, enrolment) join this file as the course data moves over.
 const roles = ['admin', 'instructor', 'student'];
 
 const isAdmin = user => user?.role === 'admin';
 // Instructors sell courses and run coupons and payouts; admins may do everything an instructor may.
 const isInstructor = user => user?.role === 'instructor' || isAdmin(user);
-// People choose their own role at sign-up only between these two. Admin is never self-assigned.
-const selfAssignableRoles = ['student'];
 
-module.exports = { roles, isAdmin, isInstructor, selfAssignableRoles };
+// --- Course access -----------------------------------------------------------------------------------------------
+// An access describes one person's standing in one course:
+//   { isAdmin, isOwner, teacher: { manage_content, manage_students, full_access, manage_teachers } | null, enrolled }
+
+const permissionNames = ['manage_content', 'manage_students', 'full_access', 'manage_teachers'];
+const allPermissions = Object.freeze({ manage_content: true, manage_students: true, full_access: true, manage_teachers: true });
+const noPermissions = Object.freeze({ manage_content: false, manage_students: false, full_access: false, manage_teachers: false });
+
+// Admins and the course owner may do everything. A co-teacher holds the permissions they were given, and full_access means all.
+function permissionsOf({ isAdmin: admin, isOwner, teacher }) {
+    if (admin || isOwner) return allPermissions;
+    if (!teacher) return noPermissions;
+    if (teacher.full_access) return allPermissions;
+    return Object.fromEntries(permissionNames.map(name => [name, Boolean(teacher[name])]));
+}
+
+const isStaff = access => access.isAdmin || access.isOwner || Boolean(access.teacher);
+const can = {
+    manageCourse: access => permissionsOf(access).full_access,
+    manageContent: access => permissionsOf(access).manage_content,
+    manageStudents: access => permissionsOf(access).manage_students,
+    manageTeachers: access => permissionsOf(access).manage_teachers,
+    viewAsStaff: isStaff
+};
+
+// Only the owner and admins may hand out full access or the right to manage teachers, so a teacher cannot promote themselves.
+const canGrantSensitivePermissions = access => access.isAdmin || access.isOwner;
+
+// What a person sees when they open a course.
+//   staff see everything; students see the published, visible items; people who are not enrolled see only previews.
+function visibleCurriculum(access, sections) {
+    if (isStaff(access)) return sections;
+    return sections
+        .filter(section => section.isPublic)
+        .map(section => ({ ...section, lectures: section.lectures.filter(lecture => lecture.isPublic && (access.enrolled || lecture.isPreview)) }))
+        .filter(section => section.lectures.length > 0 || access.enrolled);
+}
+
+const canReadCourse = (access, course) => isStaff(access) || (course.status === 'Published' && !course.isAdminBlocked);
+
+// Null when this person may open the lecture, otherwise the reason they may not.
+function lectureDenial(access, lecture, section) {
+    if (isStaff(access)) return null;
+    if (!lecture.isPublic || !section?.isPublic) return 'This lecture is not available';
+    if (!lecture.isPreview && !access.enrolled) return 'You must be enrolled to view this lecture';
+    return null;
+}
+
+module.exports = {
+    roles, isAdmin, isInstructor, permissionNames, allPermissions, noPermissions,
+    permissionsOf, can, canGrantSensitivePermissions, visibleCurriculum, canReadCourse, lectureDenial
+};

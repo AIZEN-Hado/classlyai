@@ -13,7 +13,7 @@ A full-stack online learning and course marketplace platform. Supports multiple 
 | `client/` | The React app (Vite, Tailwind). |
 | `server/` | The Express API. It is being moved from MongoDB to PostgreSQL on Neon; see `docs/handoff.md` for the current state. |
 | `ml/` | Trained models and their training code: a fine-tuned short-answer grader and a tutor reranker, kept because training them cost money. See `ml/TRAINING-LOG.md`. |
-| `docs/` | `handoff.md` (current state and next step) and `roadmap.md` (the plan). |
+| `docs/` | `handoff.md` (current state and what is left), `porting-guide.md` (how code moves to PostgreSQL) and `roadmap.md` (the plan). Agents read `AGENTS.md` first. |
 
 An earlier experiment built a separate PostgreSQL application, ClasslyAI, next to this one. It was removed from the main tree; the full working version is kept at the git tag `classlyai-snapshot`.
 

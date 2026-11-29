@@ -1,42 +1,25 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
-const { randomBytes } = require('node:crypto');
+const { readdirSync } = require('node:fs');
 const { join } = require('node:path');
 const { after, before, describe, it } = require('node:test');
-const { Client, Pool } = require('pg');
+const { createTestDatabase } = require('./helpers');
 
 // Needs a server where the role may create databases. The suite creates its own throwaway database and drops it.
 const adminUrl = process.env.TEST_DATABASE_URL;
+const migrationCount = readdirSync(join(__dirname, '../db/migrations')).filter(name => name.endsWith('.sql')).length;
 
 describe('PostgreSQL schema', { skip: !adminUrl }, () => {
-    const database = `classly_test_${randomBytes(8).toString('hex')}`;
-    let admin;
+    let database;
     let pool;
-    let connectionString;
-    let created = false;
-    const env = () => ({ ...process.env, NODE_ENV: 'test', DATABASE_URL: connectionString, DATABASE_URL_DIRECT: connectionString });
-    const migrate = () => execFileSync(process.execPath, [join(__dirname, '../db/migrate.js')], { env: env(), encoding: 'utf8', timeout: 60_000 });
     const q = (text, values) => pool.query(text, values);
 
     before(async () => {
-        admin = new Client({ connectionString: adminUrl, connectionTimeoutMillis: 10_000 });
-        await admin.connect();
-        await admin.query(`CREATE DATABASE ${database}`);
-        created = true;
-        const url = new URL(adminUrl);
-        url.pathname = `/${database}`;
-        connectionString = url.toString();
-        assert.match(migrate(), /Applied 5 migration/);
-        pool = new Pool({ connectionString, max: 4 });
+        database = await createTestDatabase(adminUrl);
+        pool = database.pool;
     });
 
     after(async () => {
-        await pool?.end();
-        try {
-            if (created) await admin.query(`DROP DATABASE ${database}`);
-        } finally {
-            await admin?.end();
-        }
+        await database?.drop();
     });
 
     // The SQLSTATE a statement fails with, so a test says which kind of rule refused it.
@@ -56,10 +39,10 @@ describe('PostgreSQL schema', { skip: !adminUrl }, () => {
     const section = async (courseId, position = 0) => (await q(`INSERT INTO classly.sections (course_id, position, title) VALUES ($1, $2, 'Section') RETURNING id`, [courseId, position])).rows[0].id;
     const lecture = async (courseId, sectionId, position = 0) => (await q(`INSERT INTO classly.lectures (course_id, section_id, position, number, title) VALUES ($1, $2, $3, 1, 'Lecture') RETURNING id`, [courseId, sectionId, position])).rows[0].id;
 
-    it('applies once and is a no-op the second time', async () => {
-        assert.match(migrate(), /Applied 0 migration/);
+    it('has applied every migration once, and applying again does nothing', async () => {
         const { rows } = await q('SELECT name FROM public.schema_migrations ORDER BY name');
-        assert.equal(rows.length, 5);
+        assert.equal(rows.length, migrationCount);
+        assert.match(database.migrate(), /Applied 0 migration/);
     });
 
     it('keeps accounts unique, lower-case, credentialed and consistently blocked', async () => {
