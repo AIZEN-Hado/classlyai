@@ -195,4 +195,4 @@ async function search(db, userId, query, filter) {
     return results.slice(0, 8);
 }
 
-module.exports = { toApi, lectureToApi, create, structure, update, statusLabels, remove, listForUser, listCreated, listEnrolled, search };
+module.exports = { escapeLike, toApi, lectureToApi, create, structure, update, statusLabels, remove, listForUser, listCreated, listEnrolled, search };

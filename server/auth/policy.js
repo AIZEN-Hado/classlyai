@@ -27,7 +27,10 @@ const can = {
     manageContent: access => permissionsOf(access).manage_content,
     manageStudents: access => permissionsOf(access).manage_students,
     manageTeachers: access => permissionsOf(access).manage_teachers,
-    viewAsStaff: isStaff
+    viewAsStaff: isStaff,
+    readLearnerAnalytics: access => access.enrolled && canReadCourse(access, access.course),
+    readResources: access => isStaff(access) || (access.enrolled && canReadCourse(access, access.course)),
+    editResource: (access, isUploader) => can.manageContent(access) || (isUploader && can.readResources(access))
 };
 
 // Only the owner and admins may hand out full access or the right to manage teachers, so a teacher cannot promote themselves.
@@ -45,6 +48,12 @@ function visibleCurriculum(access, sections) {
 
 const canReadCourse = (access, course) => isStaff(access) || (course.status === 'Published' && !course.isAdminBlocked);
 
+function resourceUploaderRole(access) {
+    if (can.manageContent(access)) return 'teacher';
+    if (access.enrolled && canReadCourse(access, access.course) && access.course.allowStudentUploads) return 'student';
+    return null;
+}
+
 // Null when this person may open the lecture, otherwise the reason they may not.
 function lectureDenial(access, lecture, section) {
     if (isStaff(access)) return null;
@@ -55,5 +64,5 @@ function lectureDenial(access, lecture, section) {
 
 module.exports = {
     roles, isAdmin, isInstructor, permissionNames, allPermissions, noPermissions,
-    permissionsOf, can, canGrantSensitivePermissions, visibleCurriculum, canReadCourse, lectureDenial
+    permissionsOf, can, canGrantSensitivePermissions, visibleCurriculum, canReadCourse, lectureDenial, resourceUploaderRole
 };

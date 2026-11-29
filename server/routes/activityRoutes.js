@@ -1,9 +1,17 @@
 const express = require('express');
-const router = express.Router();
-const { protect, admin } = require('../middleware/authMiddleware');
-const { getGlobalActivities, getMyActivities } = require('../controllers/activityController');
+const { createAuthMiddleware } = require('../middleware/authMiddleware');
+const { createActivityController } = require('../controllers/activityController');
+const { getPool } = require('../data/pool');
 
-router.get('/me', protect, getMyActivities);
-router.get('/', protect, admin, getGlobalActivities);
+function createActivityRouter({ getDb = getPool } = {}) {
+    const router = express.Router();
+    const { protect, admin } = createAuthMiddleware(getDb);
+    const activity = createActivityController({ getDb });
 
-module.exports = router;
+    router.get('/me', protect, activity.getMyActivities);
+    router.get('/', protect, admin, activity.getGlobalActivities);
+    return router;
+}
+
+module.exports = createActivityRouter();
+module.exports.createActivityRouter = createActivityRouter;

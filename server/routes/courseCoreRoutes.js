@@ -3,6 +3,7 @@ const { createCoursesController } = require('../controllers/coursesController');
 const { createCurriculumController } = require('../controllers/curriculumController');
 const { createEnrollmentController } = require('../controllers/enrollmentController');
 const { createCourseTeacherController } = require('../controllers/courseTeacherController');
+const { createAnalyticsController } = require('../controllers/analyticsController');
 const { createProgressController } = require('../controllers/progressController');
 const { createAuthMiddleware } = require('../middleware/authMiddleware');
 const { createCourseAccess } = require('../middleware/courseAccess');
@@ -20,6 +21,7 @@ function createCourseCoreRouter({ getDb = getPool, limiters = { createCourseLimi
     const enrollment = createEnrollmentController({ getDb });
     const teachers = createCourseTeacherController({ getDb });
     const progress = createProgressController({ getDb });
+    const analytics = createAnalyticsController({ getDb });
 
     // An id that is not a UUID can never match a row, so it is a plain not-found instead of a database error.
     for (const name of ['id', 'courseId', 'sectionId', 'studentId', 'teacherId']) {
@@ -57,6 +59,10 @@ function createCourseCoreRouter({ getDb = getPool, limiters = { createCourseLimi
     router.post('/:id/enroll', protect, access.verifyStudentManagementPermission, enrollment.enrollStudent);
     router.delete('/:id/enroll/:studentId', protect, access.verifyStudentManagementPermission, enrollment.removeStudent);
     router.get('/:id/enrolled-students', protect, access.verifyStudentManagementPermission, enrollment.getEnrolledStudentList);
+
+    router.get('/:id/analytics', protect, access.verifyCourseAccess, analytics.getCourseAnalytics);
+    router.get('/:id/progress/:studentId', protect, access.verifyStudentManagementPermission, analytics.getStudentProgressDetail);
+    router.get('/:id/my-analytics', protect, access.loadCourseAccess, analytics.getMyAnalytics);
 
     router.get('/:id/progresses', protect, access.verifyStudentManagementPermission, progress.getCourseProgresses);
     router.get('/:id/activity/:studentId', protect, access.verifyStudentManagementPermission, progress.getStudentActivity);

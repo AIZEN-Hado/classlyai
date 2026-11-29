@@ -79,3 +79,33 @@ test('students can read only published courses that an admin has not blocked', (
     assert.equal(policy.canReadCourse(access(), { status: 'Published' }), true);
     assert.equal(policy.canReadCourse(access({ isOwner: true }), { status: 'Draft' }), true);
 });
+
+test('resource reads require course membership, and writes follow content permission or enrolled ownership', () => {
+    const course = { status: 'Published', allowStudentUploads: true };
+    const student = access({ course, enrolled: true });
+    const stranger = access({ course });
+    const studentsTeacher = access({ course, teacher: teacher({ manage_students: true }) });
+    const contentTeacher = access({ course, teacher: teacher({ manage_content: true }) });
+    assert.equal(policy.can.readResources(stranger), false);
+    assert.equal(policy.can.editResource(stranger, true), false);
+    assert.equal(policy.can.readResources(studentsTeacher), true);
+    assert.equal(policy.resourceUploaderRole(studentsTeacher), null);
+    assert.equal(policy.can.editResource(studentsTeacher, false), false);
+    assert.equal(policy.resourceUploaderRole(contentTeacher), 'teacher');
+    assert.equal(policy.can.editResource(contentTeacher, false), true);
+    assert.equal(policy.resourceUploaderRole(student), 'student');
+    assert.equal(policy.can.editResource(student, true), true);
+    assert.equal(policy.can.editResource(student, false), false);
+    const uploadsDisabled = { ...student, course: { ...course, allowStudentUploads: false } };
+    assert.equal(policy.resourceUploaderRole(uploadsDisabled), null);
+    assert.equal(policy.can.editResource(uploadsDisabled, true), true);
+});
+
+test('learner analytics requires active enrollment and course visibility', () => {
+    const course = { status: 'Published' };
+    assert.equal(policy.can.readLearnerAnalytics(access({ course, enrolled: true })), true);
+    assert.equal(policy.can.readLearnerAnalytics(access({ course, isOwner: true })), false);
+    for (const inaccessible of [{ status: 'Draft' }, { status: 'Published', isAdminBlocked: true }, { status: 'Archived' }]) {
+        assert.equal(policy.can.readLearnerAnalytics(access({ course: inaccessible, enrolled: true })), false);
+    }
+});

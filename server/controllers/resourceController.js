@@ -1,370 +1,161 @@
 const asyncHandler = require('express-async-handler');
-const mongoose = require('mongoose');
-const Resource = require('../models/Resource');
-const Course = require('../models/Course');
-const Progress = require('../models/Progress');
-const CourseTeacher = require('../models/CourseTeacher');
+const policy = require('../auth/policy');
+const { isId } = require('../data/access');
+const resources = require('../data/resources');
+const { getPool } = require('../data/pool');
 
-// @desc    Upload a resource (teacher or student)
-// @route   POST /api/resources/:courseId
-const uploadResource = asyncHandler(async (req, res) => {
-    const { courseId } = req.params;
-    const { title, description, url, linkedType, sectionId, lectureId } = req.body;
+function fail(res, status, message) {
+    res.status(status);
+    throw new Error(message);
+}
 
-    // Build linking fields
-    const linkFields = {
-        linkedType: linkedType || 'course',
-        sectionId: linkedType === 'section' || linkedType === 'lecture' ? (sectionId || null) : null,
-        lectureId: linkedType === 'lecture' ? (lectureId || null) : null
-    };
+function readText(res, value, name, max) {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string' || value.includes('\0') || value.trim().length > max) {
+        fail(res, 400, `${name} must be text of up to ${max} characters`);
+    }
+    return value.trim();
+}
 
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
+function readUrl(res, value) {
+    const text = readText(res, value, 'URL', 2048);
+    if (!text) return null;
+    let url;
+    try {
+        url = new URL(text);
+    } catch {
+        fail(res, 400, 'Resource URL must be an HTTP or HTTPS link');
+    }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !/^https?:\/\//i.test(text) || /[\x00-\x20\x7f]/.test(text)) {
+        fail(res, 400, 'Resource URL must be an HTTP or HTTPS link');
+    }
+    return url.href;
+}
+
+function createResourceController({ getDb = getPool } = {}) {
+    async function linkTarget(req, res, body, showHidden) {
+        const { linkedType = 'course', sectionId = null, lectureId = null } = body;
+        if (!['course', 'section', 'lecture'].includes(linkedType)) fail(res, 400, 'Invalid resource link type');
+        if (linkedType === 'course') {
+            if (sectionId !== null || lectureId !== null) fail(res, 400, 'A course resource cannot link to a section or lecture');
+            return { linkedType, sectionId: null, lectureId: null };
+        }
+        if ((sectionId !== null && !isId(sectionId)) || (lectureId !== null && !isId(lectureId)) ||
+            (linkedType === 'section' && (!sectionId || lectureId)) || (linkedType === 'lecture' && !lectureId)) {
+            fail(res, 400, 'Provide a valid section or lecture for this resource');
+        }
+        if (!await resources.target(getDb(), req.course.id, { sectionId, lectureId }, showHidden)) {
+            fail(res, 404, 'Resource target not found');
+        }
+        return { linkedType, sectionId: linkedType === 'section' ? sectionId : null, lectureId };
     }
 
-    // Determine role
-    const isOwner = course.user.toString() === req.user.id;
-    const teacherRecord = await CourseTeacher.findOne({ course: courseId, teacher: req.user.id });
-    const isTeacher = isOwner || (teacherRecord && (teacherRecord.permissions.manage_content || teacherRecord.permissions.full_access));
-
-    if (!isTeacher) {
-        // Check if student & allowed
-        const enrolled = await Progress.findOne({ student: req.user.id, course: courseId });
-        if (!enrolled) {
-            res.status(403);
-            throw new Error('Not enrolled in this course');
-        }
-        if (!course.allowStudentUploads) {
-            res.status(403);
-            throw new Error('Student uploads are not enabled for this course');
-        }
+    function audit(res, courseId, action, lectureId) {
+        res.locals.activity = { course: courseId, lecture: lectureId, action, details: action, data: null };
     }
 
-    const uploaderRole = isTeacher ? 'teacher' : 'student';
+    const uploadResource = asyncHandler(async (req, res) => {
+        const role = policy.resourceUploaderRole(req.access);
+        if (!role) fail(res, 403, 'Not authorized to upload resources for this course');
 
-    // Handle link-type resource
-    if (url) {
-        const resource = await Resource.create({
-            course: courseId,
-            uploadedBy: req.user.id,
-            title: title || 'Shared Link',
-            description: description || '',
-            fileType: 'link',
-            url,
-            uploaderRole,
-            ...linkFields
+        const body = req.body ?? {};
+        const title = readText(res, body.title, 'Title', 200);
+        const description = readText(res, body.description, 'Description', 5000) ?? '';
+        const url = readUrl(res, body.url);
+        const file = req.file;
+        if (Boolean(url) === Boolean(file)) fail(res, 400, 'Provide either a file or a URL');
+        const fileName = file ? readText(res, file.originalname, 'File name', 255) : null;
+        if (file && (!file.size || !fileName || /[\x00-\x1f\x7f]/.test(fileName))) fail(res, 400, 'Invalid or empty file');
+        const type = file?.mimetype;
+        const fileType = url ? 'link' : type === 'application/pdf' ? 'pdf' : type.startsWith('image/') ? 'image' : 'document';
+        const target = await linkTarget(req, res, body, role === 'teacher');
+        const courseId = req.course.id;
+
+        let resource;
+        try {
+            resource = await resources.create(getDb(), {
+                courseId, userId: req.user.id, title: title || fileName || 'Shared Link', description, fileType,
+                fileData: file?.buffer.toString('base64') ?? null, mimeType: type ?? null, fileName,
+                fileSize: file?.size ?? null, url, role, ...target
+            });
+        } catch (error) {
+            if (error.code === '23503') fail(res, 404, 'Resource target not found');
+            throw error;
+        }
+        if (!resource) fail(res, 403, 'Not authorized to upload resources for this course');
+        audit(res, courseId, 'Resource Uploaded', resource.lectureId);
+        res.status(201).json(resource);
+    });
+
+    const getResources = asyncHandler(async (req, res) => {
+        const resourcesList = await resources.list(getDb(), req.course.id, policy.can.viewAsStaff(req.access));
+        res.json({ resources: resourcesList, allowStudentUploads: req.course.allowStudentUploads, isTeacher: policy.can.manageContent(req.access) });
+    });
+
+    const getResourcesByLecture = asyncHandler(async (req, res) => {
+        const { lectureId } = req.params;
+        const showHidden = policy.can.viewAsStaff(req.access);
+        if (!await resources.target(getDb(), req.course.id, { sectionId: null, lectureId }, showHidden)) {
+            fail(res, 404, 'Lecture not found');
+        }
+        res.json({ resources: await resources.list(getDb(), req.course.id, showHidden, lectureId) });
+    });
+
+    const getCourseResourceCounts = asyncHandler(async (req, res) => {
+        res.json({ counts: await resources.counts(getDb(), req.course.id, policy.can.viewAsStaff(req.access)) });
+    });
+
+    async function find(req, res, withFile = false) {
+        const row = await resources.find(getDb(), req.course.id, req.params.resourceId, policy.can.viewAsStaff(req.access), withFile);
+        if (!row) fail(res, 404, 'Resource not found');
+        return row;
+    }
+
+    const sendFile = inline => asyncHandler(async (req, res) => {
+        const resource = await find(req, res, true);
+        if (!resource.fileData) fail(res, 400, 'No file data available');
+        res.attachment(resource.fileName);
+        if (inline) res.set('Content-Disposition', res.get('Content-Disposition').replace(/^attachment/, 'inline'));
+        res.set({
+            'Content-Type': resource.mimeType,
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': 'sandbox',
+            'Cache-Control': 'private, no-store'
         });
-
-        await resource.populate('uploadedBy', 'name email');
-        return res.status(201).json(resource);
-    }
-
-    // Handle file upload
-    if (!req.file) {
-        res.status(400);
-        throw new Error('Please upload a file or provide a URL');
-    }
-
-    const file = req.file;
-    let fileType = 'document';
-    if (file.mimetype.startsWith('image/')) fileType = 'image';
-    else if (file.mimetype === 'application/pdf') fileType = 'pdf';
-
-    const resource = await Resource.create({
-        course: courseId,
-        uploadedBy: req.user.id,
-        title: title || file.originalname,
-        description: description || '',
-        fileType,
-        fileData: file.buffer.toString('base64'),
-        mimeType: file.mimetype,
-        fileName: file.originalname,
-        fileSize: file.size,
-        uploaderRole,
-        ...linkFields
+        res.send(Buffer.from(resource.fileData, 'base64'));
     });
 
-    // Don't send fileData back in creation response
-    const response = resource.toObject();
-    delete response.fileData;
-    await Resource.populate(response, { path: 'uploadedBy', select: 'name email' });
-
-    res.status(201).json(response);
-});
-
-// @desc    Get all resources for a course
-// @route   GET /api/resources/:courseId
-const getResources = asyncHandler(async (req, res) => {
-    const { courseId } = req.params;
-
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    // Verify access: teacher or enrolled student
-    const isOwner = course.user.toString() === req.user.id;
-    const teacherRecord = await CourseTeacher.findOne({ course: courseId, teacher: req.user.id });
-    const isTeacher = isOwner || !!teacherRecord;
-
-    if (!isTeacher) {
-        const enrolled = await Progress.findOne({ student: req.user.id, course: courseId });
-        if (!enrolled) {
-            res.status(403);
-            throw new Error('Not enrolled in this course');
-        }
-    }
-
-    const resources = await Resource.find({ course: courseId })
-        .select('-fileData')
-        .populate('uploadedBy', 'name email')
-        .sort({ createdAt: -1 });
-
-    res.json({
-        resources,
-        allowStudentUploads: course.allowStudentUploads,
-        isTeacher
-    });
-});
-
-// @desc    Download/get a resource file
-// @route   GET /api/resources/:courseId/:resourceId/download
-const downloadResource = asyncHandler(async (req, res) => {
-    const { courseId, resourceId } = req.params;
-
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    // Verify access
-    const isOwner = course.user.toString() === req.user.id;
-    const teacherRecord = await CourseTeacher.findOne({ course: courseId, teacher: req.user.id });
-    const isTeacher = isOwner || !!teacherRecord;
-
-    if (!isTeacher) {
-        const enrolled = await Progress.findOne({ student: req.user.id, course: courseId });
-        if (!enrolled) {
-            res.status(403);
-            throw new Error('Not enrolled in this course');
-        }
-    }
-
-    const resource = await Resource.findById(resourceId);
-    if (!resource || resource.course.toString() !== courseId) {
-        res.status(404);
-        throw new Error('Resource not found');
-    }
-
-    if (!resource.fileData) {
-        res.status(400);
-        throw new Error('No file data available');
-    }
-
-    const buffer = Buffer.from(resource.fileData, 'base64');
-    res.set({
-        'Content-Type': resource.mimeType,
-        'Content-Disposition': `attachment; filename="${resource.fileName}"`,
-        'Content-Length': buffer.length
-    });
-    res.send(buffer);
-});
-
-// @desc    Delete a resource
-// @route   DELETE /api/resources/:courseId/:resourceId
-const deleteResource = asyncHandler(async (req, res) => {
-    const { courseId, resourceId } = req.params;
-
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    const resource = await Resource.findById(resourceId);
-    if (!resource || resource.course.toString() !== courseId) {
-        res.status(404);
-        throw new Error('Resource not found');
-    }
-
-    const isOwner = course.user.toString() === req.user.id;
-    const teacherRecord = await CourseTeacher.findOne({ course: courseId, teacher: req.user.id });
-    const isTeacher = isOwner || (teacherRecord && (teacherRecord.permissions.manage_content || teacherRecord.permissions.full_access));
-
-    // Teachers can delete any resource, students can only delete their own
-    if (!isTeacher && resource.uploadedBy.toString() !== req.user.id) {
-        res.status(403);
-        throw new Error('Not authorized to delete this resource');
-    }
-
-    await resource.deleteOne();
-    res.json({ message: 'Resource deleted' });
-});
-
-// @desc    Toggle allowStudentUploads for a course
-// @route   PUT /api/resources/:courseId/toggle-student-uploads
-const toggleStudentUploads = asyncHandler(async (req, res) => {
-    // req.course is attached by verifyCourseContentPermission middleware
-    const course = req.course || await Course.findById(req.params.courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    course.allowStudentUploads = !course.allowStudentUploads;
-    await course.save();
-
-    res.json({ allowStudentUploads: course.allowStudentUploads });
-});
-
-// @desc    Get resources linked to a specific lecture
-// @route   GET /api/resources/:courseId/lecture/:lectureId
-const getResourcesByLecture = asyncHandler(async (req, res) => {
-    const { courseId, lectureId } = req.params;
-
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    // Verify access: teacher or enrolled student
-    const isOwner = course.user.toString() === req.user.id;
-    const teacherRecord = await CourseTeacher.findOne({ course: courseId, teacher: req.user.id });
-    const isTeacher = isOwner || !!teacherRecord;
-
-    if (!isTeacher) {
-        const enrolled = await Progress.findOne({ student: req.user.id, course: courseId });
-        if (!enrolled) {
-            res.status(403);
-            throw new Error('Not enrolled in this course');
-        }
-    }
-
-    const resources = await Resource.find({ course: courseId, lectureId: lectureId, linkedType: 'lecture' })
-        .select('-fileData')
-        .populate('uploadedBy', 'name email')
-        .sort({ createdAt: -1 });
-
-    res.json({ resources });
-});
-
-// @desc    Get resource counts mapped by lectureId for a whole course
-// @route   GET /api/resources/:courseId/counts
-const getCourseResourceCounts = asyncHandler(async (req, res) => {
-    const { courseId } = req.params;
-
-    // Use aggregation to group by lectureId and count
-    const countsResult = await Resource.aggregate([
-        { $match: { course: new mongoose.Types.ObjectId(courseId), linkedType: 'lecture', lectureId: { $ne: null } } },
-        { $group: { _id: '$lectureId', count: { $sum: 1 } } }
-    ]);
-
-    // Format into a map object { "lectureId1": 2, "lectureId2": 1 }
-    const countsMap = {};
-    countsResult.forEach(item => {
-        if (item._id) countsMap[item._id.toString()] = item.count;
+    const updateResource = asyncHandler(async (req, res) => {
+        const current = await find(req, res);
+        if (!policy.can.editResource(req.access, current.uploadedBy === req.user.id)) fail(res, 403, 'Not authorized to edit this resource');
+        const title = readText(res, req.body?.title, 'Title', 200);
+        const description = readText(res, req.body?.description, 'Description', 5000);
+        if (title === '' || (title === undefined && description === undefined)) fail(res, 400, 'Provide a title or description');
+        const resource = await resources.update(getDb(), req.course.id, req.params.resourceId, { title, description });
+        if (!resource) fail(res, 404, 'Resource not found');
+        audit(res, req.course.id, 'Resource Updated', resource.lectureId);
+        res.json({ resource, message: 'Resource updated successfully' });
     });
 
-    res.json({ counts: countsMap });
-});
-
-// @desc    Update a resource (title, description)
-// @route   PUT /api/resources/:courseId/:resourceId
-const updateResource = asyncHandler(async (req, res) => {
-    const { courseId, resourceId } = req.params;
-    const { title, description } = req.body;
-
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    const resource = await Resource.findById(resourceId);
-    if (!resource || resource.course.toString() !== courseId) {
-        res.status(404);
-        throw new Error('Resource not found');
-    }
-
-    // Verify access: teacher or uploader
-    const isOwner = course.user.toString() === req.user.id;
-    const teacherRecord = await CourseTeacher.findOne({ course: courseId, teacher: req.user.id });
-    const isTeacher = isOwner || !!teacherRecord;
-    const isUploader = resource.uploadedBy.toString() === req.user.id;
-
-    if (!isTeacher && !isUploader) {
-        res.status(403);
-        throw new Error('Not authorized to edit this resource');
-    }
-
-    resource.title = title || resource.title;
-    resource.description = description !== undefined ? description : resource.description;
-
-    await resource.save();
-
-    // Populate uploadedBy so frontend can maintain the state properly
-    await resource.populate('uploadedBy', 'name email');
-
-    res.json({ resource, message: 'Resource updated successfully' });
-});
-
-// @desc    View a resource file inline (for in-app viewing)
-// @route   GET /api/resources/:courseId/:resourceId/view
-const viewResource = asyncHandler(async (req, res) => {
-    const { courseId, resourceId } = req.params;
-
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    // Verify access
-    const isOwner = course.user.toString() === req.user.id;
-    const teacherRecord = await CourseTeacher.findOne({ course: courseId, teacher: req.user.id });
-    const isTeacher = isOwner || !!teacherRecord;
-
-    if (!isTeacher) {
-        const enrolled = await Progress.findOne({ student: req.user.id, course: courseId });
-        if (!enrolled) {
-            res.status(403);
-            throw new Error('Not enrolled in this course');
-        }
-    }
-
-    const resource = await Resource.findById(resourceId);
-    if (!resource || resource.course.toString() !== courseId) {
-        res.status(404);
-        throw new Error('Resource not found');
-    }
-
-    if (!resource.fileData) {
-        res.status(400);
-        throw new Error('No file data available');
-    }
-
-    const buffer = Buffer.from(resource.fileData, 'base64');
-    res.set({
-        'Content-Type': resource.mimeType,
-        'Content-Disposition': `inline; filename="${resource.fileName}"`,
-        'Content-Length': buffer.length
+    const deleteResource = asyncHandler(async (req, res) => {
+        const current = await find(req, res);
+        if (!policy.can.editResource(req.access, current.uploadedBy === req.user.id)) fail(res, 403, 'Not authorized to delete this resource');
+        if (!await resources.remove(getDb(), req.course.id, req.params.resourceId)) fail(res, 404, 'Resource not found');
+        audit(res, req.course.id, 'Resource Deleted', current.lectureId);
+        res.json({ message: 'Resource deleted' });
     });
-    res.send(buffer);
-});
 
-module.exports = {
-    uploadResource,
-    getResources,
-    downloadResource,
-    viewResource,
-    updateResource,
-    deleteResource,
-    toggleStudentUploads,
-    getResourcesByLecture,
-    getCourseResourceCounts
-};
+    const toggleStudentUploads = asyncHandler(async (req, res) => {
+        const result = await resources.toggleStudentUploads(getDb(), req.course.id);
+        if (!result) fail(res, 404, 'Course not found');
+        audit(res, req.course.id, 'Student Uploads Toggled');
+        res.json(result);
+    });
+
+    return {
+        uploadResource, getResources, getResourcesByLecture, getCourseResourceCounts, downloadResource: sendFile(false),
+        viewResource: sendFile(true), updateResource, deleteResource, toggleStudentUploads
+    };
+}
+
+module.exports = { createResourceController };

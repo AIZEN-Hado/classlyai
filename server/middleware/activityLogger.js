@@ -2,14 +2,6 @@ const { isId } = require('../data/access');
 const activities = require('../data/activities');
 const { getPool } = require('../data/pool');
 
-// Keys that must never reach the audit trail, wherever they appear in a request body.
-const secretKeys = new Set(['password', 'currentpassword', 'newpassword', 'token', 'code', 'apikey', 'accountnumber', 'ifsccode', 'upiid', 'paypalemail', 'stripeaccountid']);
-const redact = value => {
-    if (Array.isArray(value)) return value.map(redact);
-    if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'sections' && !secretKeys.has(key.toLowerCase())).map(([key, inner]) => [key, redact(inner)]));
-};
-
 const id = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const named = title => (title ? `: ${title}` : '');
 
@@ -53,7 +45,7 @@ function createActivityLogger(getDb) {
                 const user = req.user || res.locals.user;
                 if (!user || res.locals.activity?.skip) return;
 
-                const body = redact(req.body && typeof req.body === 'object' ? req.body : {});
+                const body = activities.redact(req.body && typeof req.body === 'object' ? req.body : {});
                 const url = req.originalUrl;
                 const { action, details } = describe(url, req.method, body);
                 const override = res.locals.activity ?? {};
@@ -61,7 +53,7 @@ function createActivityLogger(getDb) {
                 const courseCandidates = [override.course, url.match(new RegExp(`/courses/(?!lectures)(${id})`, 'i'))?.[1]];
                 await activities.record(getDb(), {
                     userId: user.id, courseId: courseCandidates.find(isId) ?? null, lectureId,
-                    action: override.action ?? action, method: req.method, url, data: body, details: override.details ?? details
+                    action: override.action ?? action, method: req.method, url, data: Object.hasOwn(override, 'data') ? override.data : body, details: override.details ?? details
                 });
             } catch (error) {
                 console.error('Activity logger failed.', error.code ?? error.message);
@@ -73,4 +65,4 @@ function createActivityLogger(getDb) {
 
 module.exports = createActivityLogger(getPool);
 module.exports.createActivityLogger = createActivityLogger;
-module.exports.redact = redact;
+module.exports.redact = activities.redact;
