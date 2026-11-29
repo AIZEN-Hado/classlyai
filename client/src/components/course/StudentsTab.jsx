@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FaChartBar, FaHistory, FaRobot, FaBan, FaTrash, FaSearch, FaUserPlus } from 'react-icons/fa';
+import { FaChartBar, FaHistory, FaBan, FaTrash, FaSearch, FaUserPlus } from 'react-icons/fa';
 import api from '../../api/axios';
 import Pagination from '../ui/Pagination';
 import { showSuccess, showError } from '../../utils/toast';
@@ -9,7 +9,6 @@ const StudentsTab = ({
     courseId,
     course,
     // AI chat viewer
-    onViewStudentAIChats,
     onToggleAIBlock,
 }) => {
     const navigate = useNavigate();
@@ -160,13 +159,6 @@ const StudentsTab = ({
                                                     {course.allowStudentAI && (
                                                         <>
                                                         <button
-                                                            onClick={() => onViewStudentAIChats(prog.student)}
-                                                            className="p-2 rounded transition-colors sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 text-zinc-400 hover:text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/20"
-                                                            title="View student AI conversations (instructor key only)"
-                                                        >
-                                                            <FaRobot size={14} />
-                                                        </button>
-                                                        <button
                                                             onClick={() => onToggleAIBlock(prog.student?._id)}
                                                             className={`p-2 rounded transition-colors sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 ${
                                                                 course.aiBlockedStudents?.some(id => id === prog.student?._id || id?.toString() === prog.student?._id)
@@ -175,7 +167,7 @@ const StudentsTab = ({
                                                             }`}
                                                             title={course.aiBlockedStudents?.some(id => id === prog.student?._id || id?.toString() === prog.student?._id)
                                                                 ? 'AI Blocked — Click to restore access'
-                                                                : 'Block student from using your AI key'
+                                                                : 'Restrict student tutor access'
                                                             }
                                                         >
                                                             <FaBan size={14} />

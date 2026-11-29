@@ -1,27 +1,21 @@
-const express = require('express');
-const router = express.Router();
-const { protect, instructorOnly } = require('../middleware/authMiddleware');
-const {
-    getNotifications,
-    getUnreadCount,
-    markAsRead,
-    markAllAsRead,
-    deleteNotification,
-    sendCustomNotification,
-    updateNotificationSettings
-} = require('../controllers/notificationController');
+const { routerWithIds } = require('../middleware/http');
+const { getPool } = require('../data/pool');
+const { createAuthMiddleware } = require('../middleware/authMiddleware');
+const { createNotificationController } = require('../controllers/notificationController');
 
-router.use(protect);
-
-// User notifications
-router.get('/', getNotifications);
-router.get('/unread-count', getUnreadCount);
-router.put('/mark-all-read', markAllAsRead);
-router.put('/:id/read', markAsRead);
-router.delete('/:id', deleteNotification);
-
-// Instructor: send custom notification & manage settings
-router.post('/course/:courseId/send', instructorOnly, sendCustomNotification);
-router.put('/course/:courseId/settings', instructorOnly, updateNotificationSettings);
-
-module.exports = router;
+function createNotificationRouter({ getDb = getPool } = {}) {
+    const router = routerWithIds('id', 'courseId');
+    const { protect } = createAuthMiddleware(getDb);
+    const controller = createNotificationController({ getDb });
+    router.use(protect);
+    router.get('/', controller.getNotifications);
+    router.get('/unread-count', controller.getUnreadCount);
+    router.put('/mark-all-read', controller.markAllAsRead);
+    router.put('/:id/read', controller.markAsRead);
+    router.delete('/:id', controller.deleteNotification);
+    router.post('/course/:courseId/send', controller.sendCustomNotification);
+    router.put('/course/:courseId/settings', controller.updateNotificationSettings);
+    return router;
+}
+module.exports = createNotificationRouter();
+module.exports.createNotificationRouter = createNotificationRouter;

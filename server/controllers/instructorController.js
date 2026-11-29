@@ -1,386 +1,149 @@
 const asyncHandler = require('express-async-handler');
-const User = require('../models/User');
-const Course = require('../models/Course');
-const Purchase = require('../models/Purchase');
-const Lecture = require('../models/Lecture');
-const BankDetail = require('../models/BankDetail');
-const Payout = require('../models/Payout');
+const { getPool } = require('../data/pool');
+const { loadAccess } = require('../data/access');
+const policy = require('../auth/policy');
+const courses = require('../data/courses');
+const users = require('../data/users');
+const finance = require('../data/finance');
+const { fail, text, number, audit } = require('../middleware/http');
 
-// @desc    Become an instructor (upgrade from student)
-// @route   POST /api/instructor/become
-// @access  Private
-const becomeInstructor = asyncHandler(async (req, res) => {
-    const { bio } = req.body;
+function readCourse(res, body, creating) {
+    const patch = {};
+    for (const [field, max] of [['title', 200], ['description', 5000], ['category', 100], ['language', 100],
+        ['thumbnail', 100_000], ['previewVideo', 2048]]) {
+        const required = ['title', 'description'].includes(field);
+        if (body[field] !== undefined || (creating && required)) patch[field] = text(res, body[field], field, max, { required });
+    }
+    for (const [field, valid] of [['currency', finance.currencies], ['level', ['', 'Beginner', 'Intermediate', 'Advanced']],
+        ['status', ['Draft', 'Published', 'Archived']]]) {
+        if (body[field] === undefined) continue;
+        if (!valid.includes(body[field])) fail(res, 400, `Invalid ${field}`);
+        patch[field] = body[field];
+    }
+    for (const field of ['price', 'originalPrice']) {
+        if (body[field] !== undefined || (creating && field === 'price')) patch[field] = Math.round(number(res, body[field], field, 0, 10_000_000) * 100) / 100;
+    }
+    for (const field of ['requirements', 'whatYouWillLearn']) {
+        if (body[field] === undefined) continue;
+        if (!Array.isArray(body[field]) || body[field].length > 30) fail(res, 400, `Invalid ${field}`);
+        patch[field] = body[field].map(item => text(res, item, field, 300)).filter(Boolean);
+    }
+    return patch;
+}
 
-    if (req.user.role === 'instructor') {
-        res.status(400);
-        throw new Error('You are already an instructor');
+function createInstructorController({ getDb = getPool } = {}) {
+    const becomeInstructor = asyncHandler(async (req, res) => {
+        if (!policy.isStudent(req.user)) fail(res, 400, 'Only student accounts can become instructors');
+        const bio = text(res, req.body?.bio, 'bio', 2000);
+        const db = getDb();
+        const { rowCount } = await db.query("UPDATE classly.users SET role = 'instructor', bio = $2 WHERE id = $1 AND role = 'student'", [req.user.id, bio]);
+        if (!rowCount) fail(res, 409, 'This role is already assigned');
+        audit(res, 'Became Instructor');
+        res.json({ message: 'You are now an instructor!', user: users.toApi(await users.findById(db, req.user.id)) });
+    });
+
+    const getInstructorCourses = asyncHandler(async (req, res) => res.json(await finance.instructorCourses(getDb(), req.user.id)));
+    const getInstructorDashboard = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const id = req.user.id;
+        const [list, recentPurchases, balances, { rows: [{ totalStudents }] }] = await Promise.all([
+            finance.instructorCourses(db, id), finance.sales(db, { instructorId: id, limit: 10 }), finance.balances(db, id),
+            db.query('SELECT count(DISTINCT user_id)::int AS "totalStudents" FROM classly.purchases WHERE instructor_id = $1 AND status = \'completed\'', [id])
+        ]);
+        const totals = finance.summary(balances);
+        res.json({ courses: list, totalCourses: list.length, totalSales: totals.totalSales, totalRevenue: totals.totalEarnings, totalStudents, recentPurchases, balances });
+    });
+
+    async function managed(db, req, res) {
+        const access = await loadAccess(db, req.user, req.params.id);
+        if (!access) fail(res, 404, 'Course not found');
+        if (!policy.can.ownCourse(access)) fail(res, 403, 'Not authorized to manage sales');
+        return access.course.id;
     }
 
-    if (req.user.role === 'admin') {
-        res.status(400);
-        throw new Error('Admins cannot become instructors');
-    }
-
-    const user = await User.findByIdAndUpdate(
-        req.user.id,
-        {
-            role: 'instructor',
-            bio: bio || ''
-        },
-        { new: true }
-    ).select('-password');
-
-    res.status(200).json({
-        message: 'You are now an instructor!',
-        user
-    });
-});
-
-// @desc    Get instructor dashboard stats
-// @route   GET /api/instructor/dashboard
-// @access  Private (Instructor)
-const getInstructorDashboard = asyncHandler(async (req, res) => {
-    const instructorId = req.user.id;
-
-    // Get all marketplace courses by instructor
-    const courses = await Course.find({
-        user: instructorId,
-        isMarketplace: true
-    }).select('title enrollmentCount rating price status');
-
-    // Get total revenue
-    const revenueResult = await Purchase.aggregate([
-        {
-            $match: {
-                instructor: instructorId,
-                status: 'completed'
-            }
-        },
-        {
-            $group: {
-                _id: null,
-                totalRevenue: { $sum: '$amount' },
-                totalSales: { $sum: 1 }
-            }
-        }
-    ]);
-
-    const revenue = revenueResult[0] || { totalRevenue: 0, totalSales: 0 };
-
-    // Get recent purchases
-    const recentPurchases = await Purchase.find({
-        instructor: instructorId,
-        status: 'completed'
-    })
-        .populate('user', 'name email')
-        .populate('course', 'title')
-        .sort({ purchasedAt: -1 })
-        .limit(10);
-
-    // Calculate total students (unique)
-    const uniqueStudents = await Purchase.distinct('user', {
-        instructor: instructorId,
-        status: 'completed'
+    const createMarketplaceCourse = asyncHandler(async (req, res) => {
+        const patch = readCourse(res, req.body ?? {}, true);
+        const db = getDb();
+        const { rows: [{ id }] } = await db.query(`
+            INSERT INTO classly.courses (owner_id, title, description, is_marketplace, price, original_price, currency, thumbnail, preview_video,
+                category, level, requirements, what_you_will_learn, language)
+            VALUES ($1, $2, $3, true, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id
+        `, [req.user.id, patch.title, patch.description, patch.price, patch.originalPrice ?? patch.price, patch.currency ?? 'INR',
+            patch.thumbnail ?? '', patch.previewVideo ?? '', patch.category ?? '', patch.level ?? '',
+            patch.requirements ?? [], patch.whatYouWillLearn ?? [], patch.language ?? 'English']);
+        audit(res, 'Course Created', id);
+        res.status(201).json(await courses.structure(db, id));
     });
 
-    res.status(200).json({
-        courses,
-        totalCourses: courses.length,
-        totalRevenue: revenue.totalRevenue,
-        totalSales: revenue.totalSales,
-        totalStudents: uniqueStudents.length,
-        recentPurchases
-    });
-});
-
-// @desc    Get instructor's marketplace courses
-// @route   GET /api/instructor/courses
-// @access  Private (Instructor)
-const getInstructorCourses = asyncHandler(async (req, res) => {
-    const courses = await Course.find({
-        user: req.user.id,
-        isMarketplace: true
-    }).sort({ createdAt: -1 });
-
-    res.status(200).json(courses);
-});
-
-// @desc    Create a marketplace course
-// @route   POST /api/instructor/course
-// @access  Private (Instructor)
-const createMarketplaceCourse = asyncHandler(async (req, res) => {
-    const {
-        title,
-        description,
-        price,
-        originalPrice,
-        currency,
-        thumbnail,
-        previewVideo,
-        category,
-        level,
-        requirements,
-        whatYouWillLearn,
-        language
-    } = req.body;
-
-    if (!title || !description || price === undefined) {
-        res.status(400);
-        throw new Error('Please provide title, description, and price');
-    }
-
-    const course = await Course.create({
-        title,
-        description,
-        price,
-        originalPrice: originalPrice || price,
-        currency: currency || 'INR',
-        thumbnail: thumbnail || '',
-        previewVideo: previewVideo || '',
-        category: category || '',
-        level: level || '',
-        requirements: requirements || [],
-        whatYouWillLearn: whatYouWillLearn || [],
-        language: language || 'English',
-        isMarketplace: true,
-        status: 'Draft',
-        user: req.user.id,
-        lectureStatuses: [
-            { label: 'Not Started', color: '#64748b' },
-            { label: 'In Progress', color: '#f59e0b' },
-            { label: 'Completed', color: '#10b981' }
-        ],
-        completedStatus: 'Completed'
+    const updateMarketplaceCourse = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const id = await managed(db, req, res);
+        const row = await courses.update(db, id, readCourse(res, req.body ?? {}, false));
+        if (!row) fail(res, 404, 'Course not found');
+        audit(res, 'Course Updated', id);
+        res.json(courses.toApi(row));
     });
 
-    res.status(201).json(course);
-});
-
-// @desc    Update a marketplace course
-// @route   PUT /api/instructor/course/:id
-// @access  Private (Instructor, Owner)
-const updateMarketplaceCourse = asyncHandler(async (req, res) => {
-    const course = await Course.findById(req.params.id);
-
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    if (course.user.toString() !== req.user.id && req.user.role !== 'admin') {
-        res.status(403);
-        throw new Error('Not authorized to update this course');
-    }
-
-    const {
-        title,
-        description,
-        price,
-        originalPrice,
-        currency,
-        thumbnail,
-        previewVideo,
-        category,
-        level,
-        requirements,
-        whatYouWillLearn,
-        language,
-        status
-    } = req.body;
-
-    // Update fields
-    if (title !== undefined) course.title = title;
-    if (description !== undefined) course.description = description;
-    if (price !== undefined) course.price = price;
-    if (originalPrice !== undefined) course.originalPrice = originalPrice;
-    if (currency !== undefined) course.currency = currency;
-    if (thumbnail !== undefined) course.thumbnail = thumbnail;
-    if (previewVideo !== undefined) course.previewVideo = previewVideo;
-    if (category !== undefined) course.category = category;
-    if (level !== undefined) course.level = level;
-    if (requirements !== undefined) course.requirements = requirements;
-    if (whatYouWillLearn !== undefined) course.whatYouWillLearn = whatYouWillLearn;
-    if (language !== undefined) course.language = language;
-    if (status !== undefined) course.status = status;
-
-    await course.save();
-
-    res.status(200).json(course);
-});
-
-// @desc    Get instructor profile
-// @route   GET /api/instructor/profile
-// @access  Private (Instructor)
-const getInstructorProfile = asyncHandler(async (req, res) => {
-    const user = await User.findById(req.user.id).select('-password');
-
-    const courseCount = await Course.countDocuments({
-        user: req.user.id,
-        isMarketplace: true,
-        status: 'Published'
+    const getInstructorProfile = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const { rows: [counts] } = await db.query(`
+            SELECT (SELECT count(*)::int FROM classly.courses WHERE owner_id = $1 AND status = 'Published' AND is_marketplace) AS "courseCount",
+                (SELECT count(DISTINCT user_id)::int FROM classly.purchases WHERE instructor_id = $1 AND status = 'completed') AS "studentCount"
+        `, [req.user.id]);
+        res.json({ ...users.toApi(req.user), ...counts });
     });
 
-    const studentCount = await Purchase.distinct('user', {
-        instructor: req.user.id,
-        status: 'completed'
+    const updateInstructorProfile = asyncHandler(async (req, res) => {
+        const body = req.body ?? {};
+        const bio = text(res, body.bio, 'bio', 2000, { fallback: null });
+        const profileImage = text(res, body.profileImage, 'profile image', 100_000, { fallback: null });
+        audit(res, 'Profile Updated');
+        res.json(users.toApi(await users.updateProfile(getDb(), req.user.id, { bio, profileImage })));
     });
 
-    res.status(200).json({
-        ...user.toObject(),
-        courseCount,
-        studentCount: studentCount.length
+    const getCourseSales = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const id = await managed(db, req, res);
+        const [[{ title, price, enrollmentCount }], purchases, { rows: [totals] }] = await Promise.all([
+            db.query(`SELECT title, price::float8 AS price, enrollment_count AS "enrollmentCount" FROM classly.courses
+                JOIN classly.course_stats ON course_id = id WHERE id = $1`, [id]).then(result => result.rows),
+            finance.sales(db, { courseId: id }),
+            db.query(`SELECT count(*)::int AS "totalSales", COALESCE(sum(amount) FILTER (WHERE currency = 'INR'), 0)::float8 AS "totalRevenue"
+                FROM classly.purchases WHERE course_id = $1 AND status = 'completed'`, [id])
+        ]);
+        res.json({ course: { title, price, enrollmentCount }, purchases, ...totals });
     });
-});
 
-// @desc    Update instructor profile
-// @route   PUT /api/instructor/profile
-// @access  Private (Instructor)
-const updateInstructorProfile = asyncHandler(async (req, res) => {
-    const { bio, profileImage } = req.body;
-
-    const user = await User.findByIdAndUpdate(
-        req.user.id,
-        {
-            ...(bio !== undefined && { bio }),
-            ...(profileImage !== undefined && { profileImage })
-        },
-        { new: true }
-    ).select('-password');
-
-    res.status(200).json(user);
-});
-
-// @desc    Get course sales details
-// @route   GET /api/instructor/course/:id/sales
-// @access  Private (Instructor, Owner)
-const getCourseSales = asyncHandler(async (req, res) => {
-    const course = await Course.findById(req.params.id);
-
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    if (course.user.toString() !== req.user.id && req.user.role !== 'admin') {
-        res.status(403);
-        throw new Error('Not authorized');
-    }
-
-    const purchases = await Purchase.find({
-        course: req.params.id,
-        status: 'completed'
-    })
-        .populate('user', 'name email')
-        .sort({ purchasedAt: -1 });
-
-    const totalRevenue = purchases.reduce((sum, p) => sum + p.amount, 0);
-
-    res.status(200).json({
-        course: {
-            title: course.title,
-            price: course.price,
-            enrollmentCount: course.enrollmentCount
-        },
-        purchases,
-        totalRevenue,
-        totalSales: purchases.length
+    const getBankDetails = asyncHandler(async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        res.json(await finance.bank(getDb(), req.user.id));
     });
-});
 
-// @desc    Get instructor bank details
-// @route   GET /api/instructor/bank-details
-// @access  Private (Instructor)
-const getBankDetails = asyncHandler(async (req, res) => {
-    const bankDetail = await BankDetail.findOne({ user: req.user.id });
-    res.status(200).json(bankDetail || null);
-});
-
-// @desc    Save/update instructor bank details
-// @route   POST /api/instructor/bank-details
-// @access  Private (Instructor)
-const saveBankDetails = asyncHandler(async (req, res) => {
-    const { accountHolderName, bankName, accountNumber, ifscCode, upiId, paypalEmail, preferredMethod } = req.body;
-
-    if (!accountHolderName) {
-        res.status(400);
-        throw new Error('Account holder name is required');
-    }
-
-    const bankDetail = await BankDetail.findOneAndUpdate(
-        { user: req.user.id },
-        {
-            user: req.user.id,
-            accountHolderName,
-            bankName: bankName || '',
-            accountNumber: accountNumber || '',
-            ifscCode: ifscCode || '',
-            upiId: upiId || '',
-            paypalEmail: paypalEmail || '',
-            preferredMethod: preferredMethod || 'bank_transfer'
-        },
-        { upsert: true, new: true, runValidators: true }
-    );
-
-    res.status(200).json(bankDetail);
-});
-
-// @desc    Get instructor earnings & payout history
-// @route   GET /api/instructor/earnings
-// @access  Private (Instructor)
-const getEarnings = asyncHandler(async (req, res) => {
-    const instructorId = req.user.id;
-
-    const [earningsResult, payoutResult, payouts, monthlyEarnings] = await Promise.all([
-        Purchase.aggregate([
-            { $match: { instructor: req.user._id, status: 'completed' } },
-            { $group: { _id: null, total: { $sum: '$amount' }, sales: { $sum: 1 } } }
-        ]),
-        Payout.aggregate([
-            { $match: { instructor: req.user._id, status: 'completed' } },
-            { $group: { _id: null, total: { $sum: '$amount' } } }
-        ]),
-        Payout.find({ instructor: instructorId })
-            .populate('processedBy', 'name')
-            .sort({ createdAt: -1 })
-            .limit(20),
-        Purchase.aggregate([
-            { $match: { instructor: req.user._id, status: 'completed' } },
-            {
-                $group: {
-                    _id: { $dateToString: { format: '%Y-%m', date: '$purchasedAt' } },
-                    total: { $sum: '$amount' },
-                    count: { $sum: 1 }
-                }
-            },
-            { $sort: { _id: -1 } },
-            { $limit: 6 }
-        ])
-    ]);
-
-    const earnings = earningsResult[0] || { total: 0, sales: 0 };
-    const paidOut = payoutResult[0]?.total || 0;
-
-    res.status(200).json({
-        totalEarnings: earnings.total,
-        totalSales: earnings.sales,
-        totalPaidOut: paidOut,
-        pendingAmount: earnings.total - paidOut,
-        payouts,
-        monthlyEarnings: monthlyEarnings.reverse()
+    const saveBankDetails = asyncHandler(async (req, res) => {
+        const body = req.body ?? {};
+        const preferredMethod = body.preferredMethod ?? 'bank_transfer';
+        if (!finance.methods.includes(preferredMethod)) fail(res, 400, 'Invalid payout method');
+        const data = Object.fromEntries(finance.privateFields.map(field => [
+            field, text(res, body[field], field, 254, { required: field === 'accountHolderName' })
+        ]));
+        audit(res, 'Bank Details Updated');
+        res.set('Cache-Control', 'private, no-store');
+        res.json(await finance.saveBank(getDb(), req.user.id, { ...data, preferredMethod }));
     });
-});
 
-module.exports = {
-    becomeInstructor,
-    getInstructorDashboard,
-    getInstructorCourses,
-    createMarketplaceCourse,
-    updateMarketplaceCourse,
-    getInstructorProfile,
-    updateInstructorProfile,
-    getCourseSales,
-    getBankDetails,
-    saveBankDetails,
-    getEarnings
-};
+    const getEarnings = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const id = req.user.id;
+        const [balances, payouts, { rows: months }] = await Promise.all([
+            finance.balances(db, id), finance.payouts(db, { instructorId: id }),
+            db.query(`SELECT to_char(purchased_at AT TIME ZONE 'UTC', 'YYYY-MM') AS "_id", sum(amount)::float8 AS total, count(*)::int
+                FROM classly.purchases WHERE instructor_id = $1 AND status = 'completed' AND currency = 'INR' GROUP BY 1 ORDER BY 1 DESC LIMIT 6`, [id])
+        ]);
+        res.json({ ...finance.summary(balances), payouts, monthlyEarnings: months.reverse() });
+    });
+
+    return { becomeInstructor, getInstructorDashboard, getInstructorCourses, createMarketplaceCourse, updateMarketplaceCourse,
+        getInstructorProfile, updateInstructorProfile, getCourseSales, getBankDetails, saveBankDetails, getEarnings };
+}
+
+module.exports = { createInstructorController };

@@ -79,6 +79,7 @@ const updatable = {
     title: 'title', description: 'description', status: 'status', completedStatus: 'completed_status', isMarketplace: 'is_marketplace',
     price: 'price', originalPrice: 'original_price', currency: 'currency', category: 'category', level: 'level', thumbnail: 'thumbnail',
     tags: 'tags', requirements: 'requirements', whatYouWillLearn: 'what_you_will_learn', allowPeerProgress: 'allow_peer_progress',
+    language: 'language', previewVideo: 'preview_video',
     newContent: 'notify_new_content', newBroadcast: 'notify_new_broadcast', newQuiz: 'notify_new_quiz',
     dueDateReminder: 'notify_due_date_reminder', aiAccessChange: 'notify_ai_access_change', progressMilestone: 'notify_progress_milestone'
 };

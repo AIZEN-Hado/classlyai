@@ -1,44 +1,36 @@
-const express = require('express');
-const router = express.Router();
-const {
-    getAdminDashboard,
-    getInstructors,
-    getInstructorDetail,
-    createPayout,
-    getPayouts,
-    getAllUsers,
-    warnUser,
-    removeWarning,
-    setMaxWarnings,
-    blockUser,
-    unblockUser,
-    changeUserRole,
-    blockCourse,
-    unblockCourse,
-    impersonateUser
-} = require('../controllers/adminController');
-const { protect, admin } = require('../middleware/authMiddleware');
+const { routerWithIds } = require('../middleware/http');
+const { getPool } = require('../data/pool');
+const { createAuthMiddleware } = require('../middleware/authMiddleware');
+const { createAdminController } = require('../controllers/adminController');
 
-router.get('/dashboard', protect, admin, getAdminDashboard);
-router.get('/instructors', protect, admin, getInstructors);
-router.get('/instructors/:id', protect, admin, getInstructorDetail);
-router.post('/payouts', protect, admin, createPayout);
-router.get('/payouts', protect, admin, getPayouts);
+function createAdminRouter({ getDb = getPool } = {}) {
+    const router = routerWithIds('id');
+    const { protect, admin } = createAuthMiddleware(getDb);
+    const controller = createAdminController({ getDb });
+    router.use(protect, admin);
+    router.get('/dashboard', controller.getAdminDashboard);
+    router.get('/instructors', controller.getInstructors);
+    router.get('/instructors/:id', controller.getInstructorDetail);
+    router.post('/payouts', controller.createPayout);
+    router.get('/payouts', controller.getPayouts);
 
-// User management
-router.get('/users', protect, admin, getAllUsers);
-router.post('/users/:id/warn', protect, admin, warnUser);
-router.delete('/users/:id/warnings/:index', protect, admin, removeWarning);
-router.post('/users/:id/max-warnings', protect, admin, setMaxWarnings);
-router.post('/users/:id/block', protect, admin, blockUser);
-router.post('/users/:id/unblock', protect, admin, unblockUser);
-router.post('/users/:id/role', protect, admin, changeUserRole);
+    // User management
+    router.get('/users', controller.getAllUsers);
+    router.post('/users/:id/warn', controller.warnUser);
+    router.delete('/users/:id/warnings/:index', controller.removeWarning);
+    router.post('/users/:id/max-warnings', controller.setMaxWarnings);
+    router.post('/users/:id/block', controller.blockUser);
+    router.post('/users/:id/unblock', controller.unblockUser);
+    router.post('/users/:id/role', controller.changeUserRole);
 
-// Course moderation
-router.post('/courses/:id/block', protect, admin, blockCourse);
-router.post('/courses/:id/unblock', protect, admin, unblockCourse);
+    // Course moderation
+    router.post('/courses/:id/block', controller.blockCourse);
+    router.post('/courses/:id/unblock', controller.unblockCourse);
 
-// Impersonation
-router.post('/impersonate', protect, admin, impersonateUser);
+    // Impersonation
+    router.post('/impersonate', controller.impersonateUser);
 
-module.exports = router;
+    return router;
+}
+module.exports = createAdminRouter();
+module.exports.createAdminRouter = createAdminRouter;

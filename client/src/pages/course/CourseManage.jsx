@@ -2,13 +2,12 @@ import { useState, useEffect, useContext, useRef } from 'react';
 import TabLabel from '../../components/ui/TabLabel';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import api from '../../api/axios';
-import { FaEye, FaEyeSlash, FaEdit, FaTrash, FaChevronDown, FaBook, FaCog, FaUsers, FaBullhorn, FaUserTie, FaTimes, FaSignOutAlt, FaChartBar, FaClipboardList, FaSearch, FaUserPlus, FaHistory, FaRobot, FaUserGraduate, FaCheckCircle, FaPlayCircle, FaClock, FaGripVertical, FaGripHorizontal, FaFolderOpen, FaBan, FaComments, FaChevronRight, FaUser, FaFilter, FaBell, FaPaperPlane, FaCheck } from 'react-icons/fa';
+import { FaEye, FaEyeSlash, FaEdit, FaTrash, FaChevronDown, FaBook, FaCog, FaUsers, FaBullhorn, FaUserTie, FaTimes, FaSignOutAlt, FaChartBar, FaClipboardList, FaSearch, FaUserPlus, FaHistory, FaRobot, FaUserGraduate, FaCheckCircle, FaPlayCircle, FaClock, FaGripVertical, FaGripHorizontal, FaFolderOpen, FaBan, FaChevronRight, FaFilter, FaBell, FaPaperPlane, FaCheck } from 'react-icons/fa';
 import Modal from '../../components/ui/Modal';
 import BroadcastList from '../../components/broadcast/BroadcastList';
 import TeacherManagement from '../../components/course/TeacherManagement';
 import CurriculumTab from '../../components/course/CurriculumTab';
 import StudentsTab from '../../components/course/StudentsTab';
-import AINotesGenerator from '../../components/course/AINotesGenerator';
 import ResourceManager from '../../components/course/ResourceManager';
 import { showSuccess, showError, showWarning } from '../../utils/toast';
 import AuthContext from '../../context/AuthContext';
@@ -101,12 +100,6 @@ const CourseManage = () => {
         finally { setSendingNotif(false); }
     };
 
-    // AI Chat Viewer State (instructor view of student conversations using instructor key)
-    const [aiChatDrawerOpen, setAiChatDrawerOpen] = useState(false);
-    const [aiChatViewStudent, setAiChatViewStudent] = useState(null); // { _id, name, email }
-    const [aiChatConversations, setAiChatConversations] = useState([]);
-    const [aiChatLoading, setAiChatLoading] = useState(false);
-    const [aiChatSelectedConv, setAiChatSelectedConv] = useState(null);
 
     // Student Progress Overlay State (used by CurriculumTab)
     const [selectedStudentId, setSelectedStudentId] = useState(null);
@@ -177,7 +170,6 @@ const CourseManage = () => {
         { id: 'students', label: 'Students', icon: FaUsers },
         { id: 'teachers', label: 'Teachers', icon: FaUserTie },
         { id: 'resources', label: 'Resources', icon: FaFolderOpen },
-        { id: 'ai-notes', label: 'AI Notes', icon: FaRobot },
     ];
 
     const setActiveTab = (tabId) => {
@@ -498,27 +490,9 @@ const CourseManage = () => {
         try {
             const res = await api.put(`/courses/${id}/ai-block/${studentId}`);
             fetchCourse(true);
-            showSuccess(res.data.blocked ? 'Student blocked from using your AI key' : 'Student AI access restored');
+            showSuccess(res.data.blocked ? 'Student tutor access restricted' : 'Student AI access restored');
         } catch (error) {
             showError('Failed to update AI block');
-        }
-    };
-
-    // Open AI chat viewer drawer for a student
-    const handleViewStudentAIChats = async (student) => {
-        setAiChatViewStudent(student);
-        setAiChatSelectedConv(null);
-        setAiChatConversations([]);
-        setAiChatDrawerOpen(true);
-        setAiChatLoading(true);
-        try {
-            const res = await api.get(`/ai/course/${id}/student-conversations`);
-            const filtered = res.data.filter(c => c.user?._id === student._id || c.user === student._id);
-            setAiChatConversations(filtered);
-        } catch {
-            showError('Failed to load student conversations');
-        } finally {
-            setAiChatLoading(false);
         }
     };
 
@@ -527,7 +501,7 @@ const CourseManage = () => {
         try {
             const res = await api.put(`/courses/${id}/toggle-student-ai`);
             fetchCourse(true);
-            showSuccess(res.data.allowStudentAI ? 'Students can now use your AI key' : 'Student AI access disabled');
+            showSuccess(res.data.allowStudentAI ? 'The local tutor is available to students' : 'Student AI access disabled');
         } catch (error) {
             showError('Error updating AI access setting');
         }
@@ -900,13 +874,11 @@ const CourseManage = () => {
                     <StudentsTab
                         courseId={id}
                         course={course}
-                        onViewStudentAIChats={handleViewStudentAIChats}
                         onToggleAIBlock={handleToggleAIBlock}
                     />
                 )}
                 {activeTab === 'teachers' && renderTeachersTab()}
                 {activeTab === 'resources' && <ResourceManager courseId={id} isTeacher={true} sections={course?.sections || []} />}
-                {activeTab === 'ai-notes' && <AINotesGenerator courseId={id} />}
             </div>
 
             {/* Section Modal */}
@@ -1344,95 +1316,6 @@ const CourseManage = () => {
                 </div>
             </Modal>
 
-            {/* AI Chat Viewer Drawer */}
-            {aiChatDrawerOpen && (
-                <div className="fixed inset-0 z-50 flex">
-                    {/* Backdrop */}
-                    <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setAiChatDrawerOpen(false)} />
-
-                    {/* Drawer */}
-                    <div className="relative ml-auto w-full max-w-3xl h-full bg-white dark:bg-zinc-900 shadow-2xl flex flex-col">
-                        {/* Header */}
-                        <div className="flex items-center gap-3 px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0">
-                            <div className="w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center">
-                                <FaRobot className="text-zinc-400" size={14} />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                                <p className="text-sm font-semibold text-zinc-900 dark:text-white truncate">
-                                    {aiChatViewStudent?.name}'s AI Conversations
-                                </p>
-                                <p className="text-[11px] text-zinc-400 truncate">{aiChatViewStudent?.email} · Using your API key</p>
-                            </div>
-                            <button onClick={() => setAiChatDrawerOpen(false)} className="p-2 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 transition-colors">
-                                <FaTimes size={16} />
-                            </button>
-                        </div>
-
-                        <div className="flex flex-1 min-h-0">
-                            {/* Conversation List */}
-                            <div className="w-56 shrink-0 border-r border-zinc-200 dark:border-zinc-800 flex flex-col">
-                                <div className="px-3 py-2.5 border-b border-zinc-100 dark:border-zinc-800">
-                                    <p className="text-[11px] font-semibold text-zinc-400 ">Conversations</p>
-                                </div>
-                                <div className="flex-1 overflow-y-auto">
-                                    {aiChatLoading ? (
-                                        <div className="flex items-center justify-center py-10">
-                                            <div className="w-5 h-5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-                                        </div>
-                                    ) : aiChatConversations.length === 0 ? (
-                                        <div className="flex flex-col items-center justify-center py-10 px-4 text-center">
-                                            <FaComments className="text-zinc-300 dark:text-zinc-600 mb-2" size={24} />
-                                            <p className="text-xs text-zinc-400">No conversations yet</p>
-                                            <p className="text-[11px] text-zinc-300 dark:text-zinc-600 mt-1">Student hasn't used your AI key</p>
-                                        </div>
-                                    ) : (
-                                        aiChatConversations.map(conv => (
-                                            <button
-                                                key={conv._id}
-                                                onClick={() => setAiChatSelectedConv(conv)}
-                                                className={`w-full text-left px-3 py-3 border-b border-zinc-100 dark:border-zinc-800/60 hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors ${aiChatSelectedConv?._id === conv._id ? 'bg-blue-50 dark:bg-blue-900/20 border-l-2 border-l-blue-500' : ''}`}
-                                            >
-                                                <p className="text-xs font-medium text-zinc-800 dark:text-zinc-200 truncate">{conv.title || 'Untitled'}</p>
-                                                <p className="text-[11px] text-zinc-400 mt-0.5">{conv.messages?.length || 0} messages · {new Date(conv.updatedAt).toLocaleDateString()}</p>
-                                            </button>
-                                        ))
-                                    )}
-                                </div>
-                            </div>
-
-                            {/* Messages Panel */}
-                            <div className="flex-1 flex flex-col min-w-0">
-                                {!aiChatSelectedConv ? (
-                                    <div className="flex flex-col items-center justify-center h-full text-center px-8">
-                                        <FaChevronRight className="text-zinc-200 dark:text-zinc-700 mb-3" size={28} />
-                                        <p className="text-sm text-zinc-400">Select a conversation</p>
-                                        <p className="text-xs text-zinc-300 dark:text-zinc-600 mt-1">to view messages</p>
-                                    </div>
-                                ) : (
-                                    <>
-                                        <div className="px-4 py-3 border-b border-zinc-100 dark:border-zinc-800 shrink-0">
-                                            <p className="text-sm font-medium text-zinc-800 dark:text-zinc-100 truncate">{aiChatSelectedConv.title}</p>
-                                            <p className="text-[11px] text-zinc-400">{aiChatSelectedConv.messages?.length || 0} messages · Read-only</p>
-                                        </div>
-                                        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-                                            {(aiChatSelectedConv.messages || []).map((msg, i) => (
-                                                <div key={i} className={`flex gap-2.5 ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}>
-                                                    <div className={`w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-xs font-semibold ${msg.role === 'user' ? 'bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500'}`}>
-                                                        {msg.role === 'user' ? <FaUser size={10} /> : <FaRobot size={10} />}
-                                                    </div>
-                                                    <div className={`max-w-[75%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${msg.role === 'user' ? 'bg-blue-500 text-white rounded-tr-sm' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 rounded-tl-sm'}`}>
-                                                        <p className="whitespace-pre-wrap break-words">{msg.content}</p>
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            )}
         </div>
     );
 };

@@ -1,462 +1,148 @@
 const asyncHandler = require('express-async-handler');
-const User = require('../models/User');
-const Course = require('../models/Course');
-const Purchase = require('../models/Purchase');
-const Payout = require('../models/Payout');
-const BankDetail = require('../models/BankDetail');
+const { getPool } = require('../data/pool');
+const { transaction } = require('../data/transaction');
+const { revokeAll } = require('../data/sessions');
+const admin = require('../data/admin');
+const finance = require('../data/finance');
+const policy = require('../auth/policy');
+const { fail, text, number, uuid, pageParams, audit } = require('../middleware/http');
 
-// @desc    Get admin dashboard stats
-// @route   GET /api/admin/dashboard
-// @access  Private (Admin)
-const getAdminDashboard = asyncHandler(async (req, res) => {
-    const [
-        totalUsers,
-        totalInstructors,
-        totalStudents,
-        totalCourses,
-        publishedCourses,
-        revenueResult,
-        totalPayoutsResult,
-        recentPurchases,
-        recentPayouts
-    ] = await Promise.all([
-        User.countDocuments(),
-        User.countDocuments({ role: 'instructor' }),
-        User.countDocuments({ role: 'student' }),
-        Course.countDocuments({ isMarketplace: true }),
-        Course.countDocuments({ isMarketplace: true, status: 'Published' }),
-        Purchase.aggregate([
-            { $match: { status: 'completed' } },
-            { $group: { _id: null, total: { $sum: '$amount' }, count: { $sum: 1 } } }
-        ]),
-        Payout.aggregate([
-            { $match: { status: 'completed' } },
-            { $group: { _id: null, total: { $sum: '$amount' } } }
-        ]),
-        Purchase.find({ status: 'completed' })
-            .populate('user', 'name email')
-            .populate('course', 'title')
-            .populate('instructor', 'name')
-            .sort({ purchasedAt: -1 })
-            .limit(10),
-        Payout.find()
-            .populate('instructor', 'name email')
-            .populate('processedBy', 'name')
-            .sort({ createdAt: -1 })
-            .limit(5)
-    ]);
-
-    const revenue = revenueResult[0] || { total: 0, count: 0 };
-    const totalPaidOut = totalPayoutsResult[0]?.total || 0;
-
-    res.status(200).json({
-        stats: {
-            totalUsers,
-            totalInstructors,
-            totalStudents,
-            totalCourses,
-            publishedCourses,
-            totalRevenue: revenue.total,
-            totalSales: revenue.count,
-            totalPaidOut,
-            pendingPayout: revenue.total - totalPaidOut
-        },
-        recentPurchases,
-        recentPayouts
-    });
-});
-
-// @desc    Get all instructors with their earnings
-// @route   GET /api/admin/instructors
-// @access  Private (Admin)
-const getInstructors = asyncHandler(async (req, res) => {
-    const instructors = await User.find({ role: 'instructor' })
-        .select('name email bio profileImage createdAt')
-        .sort({ createdAt: -1 });
-
-    const instructorIds = instructors.map(i => i._id);
-
-    // Run 4 bulk queries instead of 4 * N individual ones
-    const [earningsByInstructor, payoutsByInstructor, coursesByInstructor, bankDetails] = await Promise.all([
-        Purchase.aggregate([
-            { $match: { instructor: { $in: instructorIds }, status: 'completed' } },
-            { $group: { _id: '$instructor', total: { $sum: '$amount' }, sales: { $sum: 1 } } }
-        ]),
-        Payout.aggregate([
-            { $match: { instructor: { $in: instructorIds }, status: 'completed' } },
-            { $group: { _id: '$instructor', total: { $sum: '$amount' } } }
-        ]),
-        Course.aggregate([
-            { $match: { user: { $in: instructorIds }, isMarketplace: true } },
-            { $group: { _id: '$user', count: { $sum: 1 } } }
-        ]),
-        BankDetail.find({ user: { $in: instructorIds } }).select('user preferredMethod').lean()
-    ]);
-
-    // Index results by instructor ID for O(1) lookup
-    const earningsMap = Object.fromEntries(earningsByInstructor.map(e => [e._id.toString(), e]));
-    const payoutsMap = Object.fromEntries(payoutsByInstructor.map(p => [p._id.toString(), p]));
-    const coursesMap = Object.fromEntries(coursesByInstructor.map(c => [c._id.toString(), c.count]));
-    const bankMap = Object.fromEntries(bankDetails.map(b => [b.user.toString(), b]));
-
-    const instructorData = instructors.map(instructor => {
-        const id = instructor._id.toString();
-        const earnings = earningsMap[id] || { total: 0, sales: 0 };
-        const paidOut = payoutsMap[id]?.total || 0;
-        const bank = bankMap[id];
-
-        return {
-            ...instructor.toObject(),
-            totalEarnings: earnings.total,
-            totalSales: earnings.sales,
-            totalPaidOut: paidOut,
-            pendingAmount: earnings.total - paidOut,
-            courseCount: coursesMap[id] || 0,
-            hasBankDetails: !!bank,
-            preferredMethod: bank?.preferredMethod || null
-        };
+function createAdminController({ getDb = getPool } = {}) {
+    const getAdminDashboard = asyncHandler(async (_req, res) => {
+        const db = getDb();
+        const [stats, balances, recentPurchases, recentPayouts] = await Promise.all([
+            admin.counts(db), finance.balances(db), finance.sales(db, { limit: 10 }), finance.payouts(db, { limit: 5 })
+        ]);
+        const totals = finance.summary(balances);
+        res.json({ stats: { ...stats, totalRevenue: totals.totalEarnings, totalSales: totals.totalSales,
+            totalPaidOut: totals.totalPaidOut, pendingPayout: totals.pendingAmount, balances }, recentPurchases, recentPayouts });
     });
 
-    res.status(200).json(instructorData);
-});
-
-// @desc    Get instructor detail with bank info (admin view)
-// @route   GET /api/admin/instructors/:id
-// @access  Private (Admin)
-const getInstructorDetail = asyncHandler(async (req, res) => {
-    const instructor = await User.findById(req.params.id).select('-password');
-    if (!instructor || instructor.role !== 'instructor') {
-        res.status(404);
-        throw new Error('Instructor not found');
-    }
-
-    const [bankDetail, earningsResult, payoutResult, courses, payouts] = await Promise.all([
-        BankDetail.findOne({ user: instructor._id }),
-        Purchase.aggregate([
-            { $match: { instructor: instructor._id, status: 'completed' } },
-            { $group: { _id: null, total: { $sum: '$amount' }, sales: { $sum: 1 } } }
-        ]),
-        Payout.aggregate([
-            { $match: { instructor: instructor._id, status: 'completed' } },
-            { $group: { _id: null, total: { $sum: '$amount' } } }
-        ]),
-        Course.find({ user: instructor._id, isMarketplace: true }).select('title price enrollmentCount status'),
-        Payout.find({ instructor: instructor._id })
-            .populate('processedBy', 'name')
-            .sort({ createdAt: -1 })
-            .limit(20)
-    ]);
-
-    const earnings = earningsResult[0] || { total: 0, sales: 0 };
-    const paidOut = payoutResult[0]?.total || 0;
-
-    res.status(200).json({
-        instructor: instructor.toObject(),
-        bankDetail,
-        totalEarnings: earnings.total,
-        totalSales: earnings.sales,
-        totalPaidOut: paidOut,
-        pendingAmount: earnings.total - paidOut,
-        courses,
-        payouts
-    });
-});
-
-// @desc    Create a payout for instructor
-// @route   POST /api/admin/payouts
-// @access  Private (Admin)
-const createPayout = asyncHandler(async (req, res) => {
-    const { instructorId, amount, method, transactionId, note } = req.body;
-
-    if (!instructorId || !amount || !method) {
-        res.status(400);
-        throw new Error('Please provide instructor, amount, and method');
-    }
-
-    const instructor = await User.findById(instructorId);
-    if (!instructor || instructor.role !== 'instructor') {
-        res.status(404);
-        throw new Error('Instructor not found');
-    }
-
-    // Verify amount doesn't exceed pending
-    const [earningsResult, payoutResult] = await Promise.all([
-        Purchase.aggregate([
-            { $match: { instructor: instructor._id, status: 'completed' } },
-            { $group: { _id: null, total: { $sum: '$amount' } } }
-        ]),
-        Payout.aggregate([
-            { $match: { instructor: instructor._id, status: 'completed' } },
-            { $group: { _id: null, total: { $sum: '$amount' } } }
-        ])
-    ]);
-
-    const totalEarnings = earningsResult[0]?.total || 0;
-    const totalPaid = payoutResult[0]?.total || 0;
-    const pending = totalEarnings - totalPaid;
-
-    if (amount > pending) {
-        res.status(400);
-        throw new Error(`Amount exceeds pending balance of ₹${pending}`);
-    }
-
-    const payout = await Payout.create({
-        instructor: instructorId,
-        amount,
-        method,
-        transactionId: transactionId || '',
-        note: note || '',
-        status: 'completed',
-        processedBy: req.user.id,
-        processedAt: new Date()
+    const getInstructors = asyncHandler(async (_req, res) => res.json(await admin.instructors(getDb())));
+    const getInstructorDetail = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const id = req.params.id;
+        const [instructor] = await admin.accounts(db, id);
+        if (!instructor || !policy.isInstructor(instructor)) fail(res, 404, 'Instructor not found');
+        const [bankDetail, balances, courses, payouts] = await Promise.all([
+            finance.bank(db, id), finance.balances(db, id), finance.instructorCourses(db, id), finance.payouts(db, { instructorId: id })
+        ]);
+        res.set('Cache-Control', 'private, no-store');
+        res.json({ instructor, bankDetail, ...finance.summary(balances), courses, payouts });
     });
 
-    await payout.populate('instructor', 'name email');
-    await payout.populate('processedBy', 'name');
-
-    res.status(201).json(payout);
-});
-
-// @desc    Get all payouts
-// @route   GET /api/admin/payouts
-// @access  Private (Admin)
-const getPayouts = asyncHandler(async (req, res) => {
-    const { page = 1, limit = 20, instructorId } = req.query;
-    const query = {};
-    if (instructorId) query.instructor = instructorId;
-
-    const [payouts, total] = await Promise.all([
-        Payout.find(query)
-            .populate('instructor', 'name email')
-            .populate('processedBy', 'name')
-            .sort({ createdAt: -1 })
-            .skip((page - 1) * limit)
-            .limit(Number(limit)),
-        Payout.countDocuments(query)
-    ]);
-
-    res.status(200).json({
-        payouts,
-        total,
-        pages: Math.ceil(total / limit),
-        page: Number(page)
+    const createPayout = asyncHandler(async (req, res) => {
+        const body = req.body ?? {};
+        const instructorId = uuid(res, body.instructorId, 'instructor');
+        const amount = Math.round(number(res, body.amount, 'amount', 0.01, 10_000_000) * 100) / 100;
+        const currency = body.currency ?? 'INR';
+        const method = body.method;
+        const transactionId = text(res, body.transactionId, 'transaction reference', 200, { required: true });
+        const note = text(res, body.note, 'note', 2000);
+        if (!finance.currencies.includes(currency) || !finance.methods.includes(method)) fail(res, 400, 'Invalid payout method or currency');
+        const payout = await transaction(getDb(), async db => {
+            const { rows: [instructor] } = await db.query('SELECT role FROM classly.users WHERE id = $1 FOR UPDATE', [instructorId]);
+            if (!instructor || !policy.isInstructor(instructor) || policy.isAdmin(instructor)) fail(res, 404, 'Instructor not found');
+            const { rowCount: duplicate } = await db.query(`
+                SELECT 1 FROM classly.payouts WHERE instructor_id = $1 AND currency = $2 AND method = $3 AND transaction_id = $4
+            `, [instructorId, currency, method, transactionId]);
+            if (duplicate) fail(res, 409, 'This payout has already been recorded');
+            const balance = (await finance.balances(db, instructorId)).find(row => row.currency === currency);
+            if (!balance || amount > balance.pendingAmount) fail(res, 400, 'Amount exceeds the pending balance for this currency');
+            return finance.recordPayout(db, { instructorId, actorId: req.user.id, amount, currency, method, transactionId, note });
+        });
+        audit(res, 'Payout Recorded');
+        res.status(201).json(payout);
     });
-});
 
-// @desc    Get all users
-// @route   GET /api/admin/users
-// @access  Private (Admin)
-const getAllUsers = asyncHandler(async (req, res) => {
-    const users = await User.find({ role: { $ne: 'admin' } })
-        .select('-password')
-        .sort({ createdAt: -1 });
-    res.status(200).json(users);
-});
-
-// @desc    Warn a user
-// @route   POST /api/admin/users/:id/warn
-// @access  Private (Admin)
-const warnUser = asyncHandler(async (req, res) => {
-    const { reason } = req.body;
-    if (!reason) { res.status(400); throw new Error('Warning reason is required'); }
-
-    const user = await User.findById(req.params.id);
-    if (!user) { res.status(404); throw new Error('User not found'); }
-
-    user.warnings.push({ reason, issuedBy: req.user.id });
-
-    if (user.warnings.length >= user.maxWarnings && !user.isBlocked) {
-        user.isBlocked = true;
-        user.blockReason = 'Maximum warnings reached. Account has been blocked.';
-        user.blockedAt = new Date();
-        user.blockedBy = req.user.id;
-    }
-
-    await user.save();
-    const updated = await User.findById(user._id).select('-password').populate('warnings.issuedBy', 'name');
-    res.status(200).json(updated);
-});
-
-// @desc    Remove a warning from a user
-// @route   DELETE /api/admin/users/:id/warnings/:index
-// @access  Private (Admin)
-const removeWarning = asyncHandler(async (req, res) => {
-    const user = await User.findById(req.params.id);
-    if (!user) { res.status(404); throw new Error('User not found'); }
-
-    const index = parseInt(req.params.index);
-    if (index < 0 || index >= user.warnings.length) { res.status(400); throw new Error('Invalid warning index'); }
-
-    user.warnings.splice(index, 1);
-
-    // If user was auto-blocked due to warnings and count is now below limit, unblock
-    if (user.isBlocked && user.blockReason === 'Maximum warnings reached. Account has been blocked.' && user.warnings.length < user.maxWarnings) {
-        user.isBlocked = false;
-        user.blockReason = '';
-        user.blockedAt = null;
-        user.blockedBy = null;
-    }
-
-    await user.save();
-    const updated = await User.findById(user._id).select('-password').populate('warnings.issuedBy', 'name');
-    res.status(200).json(updated);
-});
-
-// @desc    Set max warnings for a user
-// @route   POST /api/admin/users/:id/max-warnings
-// @access  Private (Admin)
-const setMaxWarnings = asyncHandler(async (req, res) => {
-    const { maxWarnings } = req.body;
-    if (!maxWarnings || maxWarnings < 1) { res.status(400); throw new Error('maxWarnings must be at least 1'); }
-
-    const user = await User.findById(req.params.id);
-    if (!user) { res.status(404); throw new Error('User not found'); }
-
-    user.maxWarnings = maxWarnings;
-    await user.save();
-    res.status(200).json({ maxWarnings: user.maxWarnings });
-});
-
-// @desc    Block a user
-// @route   POST /api/admin/users/:id/block
-// @access  Private (Admin)
-const blockUser = asyncHandler(async (req, res) => {
-    const { reason, hideCourses } = req.body;
-    if (!reason) { res.status(400); throw new Error('Block reason is required'); }
-
-    const user = await User.findById(req.params.id);
-    if (!user) { res.status(404); throw new Error('User not found'); }
-
-    user.isBlocked = true;
-    user.blockReason = reason;
-    user.blockedAt = new Date();
-    user.blockedBy = req.user.id;
-    await user.save();
-
-    if (hideCourses) {
-        await Course.updateMany({ user: user._id }, { isAdminBlocked: true, adminBlockReason: `Instructor account blocked: ${reason}` });
-    }
-
-    const updated = await User.findById(user._id).select('-password');
-    res.status(200).json(updated);
-});
-
-// @desc    Unblock a user
-// @route   POST /api/admin/users/:id/unblock
-// @access  Private (Admin)
-const unblockUser = asyncHandler(async (req, res) => {
-    const user = await User.findById(req.params.id);
-    if (!user) { res.status(404); throw new Error('User not found'); }
-
-    user.isBlocked = false;
-    user.blockReason = '';
-    user.blockedAt = null;
-    user.blockedBy = null;
-    await user.save();
-
-    // Restore courses that were hidden due to this user ban
-    await Course.updateMany(
-        { user: user._id, adminBlockReason: { $regex: /^Instructor account blocked:/ } },
-        { isAdminBlocked: false, adminBlockReason: '' }
-    );
-
-    const updated = await User.findById(user._id).select('-password');
-    res.status(200).json(updated);
-});
-
-// @desc    Change user role
-// @route   POST /api/admin/users/:id/role
-// @access  Private (Admin)
-const changeUserRole = asyncHandler(async (req, res) => {
-    const { role } = req.body;
-    if (!['student', 'instructor'].includes(role)) { res.status(400); throw new Error('Role must be student or instructor'); }
-
-    const user = await User.findById(req.params.id);
-    if (!user) { res.status(404); throw new Error('User not found'); }
-
-    user.role = role;
-    await user.save();
-
-    const updated = await User.findById(user._id).select('-password');
-    res.status(200).json(updated);
-});
-
-// @desc    Block a course
-// @route   POST /api/admin/courses/:id/block
-// @access  Private (Admin)
-const blockCourse = asyncHandler(async (req, res) => {
-    const { reason } = req.body;
-    if (!reason) { res.status(400); throw new Error('Block reason is required'); }
-
-    const course = await Course.findById(req.params.id);
-    if (!course) { res.status(404); throw new Error('Course not found'); }
-
-    course.isAdminBlocked = true;
-    course.adminBlockReason = reason;
-    await course.save();
-
-    res.status(200).json({ _id: course._id, isAdminBlocked: true, adminBlockReason: reason });
-});
-
-// @desc    Unblock a course
-// @route   POST /api/admin/courses/:id/unblock
-// @access  Private (Admin)
-const unblockCourse = asyncHandler(async (req, res) => {
-    const course = await Course.findById(req.params.id);
-    if (!course) { res.status(404); throw new Error('Course not found'); }
-
-    course.isAdminBlocked = false;
-    course.adminBlockReason = '';
-    await course.save();
-
-    res.status(200).json({ _id: course._id, isAdminBlocked: false });
-});
-
-// @desc    Impersonate a user (login as them)
-// @route   POST /api/admin/impersonate
-// @access  Private (Admin)
-const impersonateUser = asyncHandler(async (req, res) => {
-    const { email } = req.body;
-
-    if (!email) {
-        res.status(400);
-        throw new Error('Email is required');
-    }
-
-    const user = await User.findOne({ email }).select('-password');
-    if (!user) {
-        res.status(404);
-        throw new Error('User not found');
-    }
-
-    const jwt = require('jsonwebtoken');
-    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, { expiresIn: '30d' });
-
-    res.json({
-        _id: user._id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        warnings: user.warnings || [],
-        maxWarnings: user.maxWarnings || 2,
-        token,
+    const getPayouts = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const instructorId = req.query.instructorId === undefined ? null : uuid(res, req.query.instructorId, 'instructor');
+        const { page, limit, offset } = pageParams(req, res, 20);
+        const [payouts, { rows: [{ total }] }] = await Promise.all([
+            finance.payouts(db, { instructorId, limit, offset }),
+            db.query('SELECT count(*)::int AS total FROM classly.payouts WHERE $1::uuid IS NULL OR instructor_id = $1', [instructorId])
+        ]);
+        res.json({ payouts, total, page, pages: Math.ceil(total / limit) });
     });
-});
 
-module.exports = {
-    getAdminDashboard,
-    getInstructors,
-    getInstructorDetail,
-    createPayout,
-    getPayouts,
-    getAllUsers,
-    warnUser,
-    removeWarning,
-    setMaxWarnings,
-    blockUser,
-    unblockUser,
-    changeUserRole,
-    blockCourse,
-    unblockCourse,
-    impersonateUser
-};
+    const getAllUsers = asyncHandler(async (_req, res) => res.json(await admin.accounts(getDb())));
+
+    const moderateUser = (action, change) => asyncHandler(async (req, res) => {
+        const id = req.params.id;
+        const result = await transaction(getDb(), async db => {
+            const { rows: [account] } = await db.query('SELECT role FROM classly.users WHERE id = $1 FOR UPDATE', [id]);
+            if (!account) fail(res, 404, 'User not found');
+            if (policy.isAdmin(account)) fail(res, 403, 'Administrator accounts cannot be moderated here');
+            const specific = await change(db, req, res, id);
+            const [updated] = await admin.accounts(db, id);
+            if (updated.isBlocked || action === 'Role Changed') await revokeAll(db, id);
+            return specific ?? updated;
+        });
+        audit(res, action);
+        res.json(result);
+    });
+
+    const warnUser = moderateUser('User Warned', async (db, req, res, id) => {
+        const reason = text(res, req.body?.reason, 'warning reason', 2000, { required: true });
+        await db.query('INSERT INTO classly.user_warnings (user_id, reason, issued_by) VALUES ($1, $2, $3)', [id, reason, req.user.id]);
+        await admin.reviewWarnings(db, id, req.user.id);
+    });
+
+    const removeWarning = moderateUser('Warning Removed', async (db, req, res, id) => {
+        const index = number(res, req.params.index, 'warning index', 0, 2_147_483_647, true);
+        const { rowCount } = await db.query(`
+            DELETE FROM classly.user_warnings WHERE id = (SELECT id FROM classly.user_warnings
+                WHERE user_id = $1 ORDER BY issued_at, id OFFSET $2 LIMIT 1)
+        `, [id, index]);
+        if (!rowCount) fail(res, 404, 'Warning not found');
+        await admin.reviewWarnings(db, id, req.user.id);
+    });
+
+    const setMaxWarnings = moderateUser('Warning Limit Updated', async (db, req, res, id) => {
+        const maxWarnings = number(res, req.body?.maxWarnings, 'warning limit', 1, 10_000, true);
+        await db.query('UPDATE classly.users SET max_warnings = $2 WHERE id = $1', [id, maxWarnings]);
+        await admin.reviewWarnings(db, id, req.user.id);
+        return { maxWarnings };
+    });
+
+    const blockUser = moderateUser('User Blocked', async (db, req, res, id) => {
+        const reason = text(res, req.body?.reason, 'block reason', 2000, { required: true });
+        await db.query('UPDATE classly.users SET is_blocked = true, blocked_at = now(), blocked_by = $2, block_reason = $3 WHERE id = $1',
+            [id, req.user.id, reason]);
+        if (req.body.hideCourses === true) await db.query(`
+            UPDATE classly.courses SET is_admin_blocked = true, admin_block_reason = $2 WHERE owner_id = $1 AND NOT is_admin_blocked
+        `, [id, `Instructor account blocked: ${reason}`]);
+    });
+
+    const unblockUser = moderateUser('User Unblocked', async (db, _req, _res, id) => {
+        await db.query("UPDATE classly.users SET is_blocked = false, blocked_at = NULL, blocked_by = NULL, block_reason = '' WHERE id = $1", [id]);
+        await db.query(`UPDATE classly.courses SET is_admin_blocked = false, admin_block_reason = ''
+            WHERE owner_id = $1 AND admin_block_reason LIKE 'Instructor account blocked:%'`, [id]);
+    });
+
+    const changeUserRole = moderateUser('Role Changed', async (db, req, res, id) => {
+        const role = req.body?.role;
+        if (!['student', 'instructor'].includes(role)) fail(res, 400, 'Invalid user role');
+        await db.query('UPDATE classly.users SET role = $2 WHERE id = $1', [id, role]);
+    });
+
+    const moderateCourse = blocked => asyncHandler(async (req, res) => {
+        const reason = blocked ? text(res, req.body?.reason, 'block reason', 2000, { required: true }) : '';
+        if (reason.startsWith('Instructor account blocked:')) fail(res, 400, 'Invalid block reason');
+        const { rows: [course] } = await getDb().query(`
+            UPDATE classly.courses SET is_admin_blocked = $2, admin_block_reason = $3 WHERE id = $1
+            RETURNING id AS "_id", is_admin_blocked AS "isAdminBlocked", admin_block_reason AS "adminBlockReason"
+        `, [req.params.id, blocked, reason]);
+        if (!course) fail(res, 404, 'Course not found');
+        audit(res, blocked ? 'Course Blocked' : 'Course Unblocked', course._id);
+        res.json(course);
+    });
+
+    const impersonateUser = (_req, res) => res.status(410).json({ message: 'Account impersonation has been removed' });
+
+    return { getAdminDashboard, getInstructors, getInstructorDetail, createPayout, getPayouts, getAllUsers, warnUser, removeWarning,
+        setMaxWarnings, blockUser, unblockUser, changeUserRole, blockCourse: moderateCourse(true), unblockCourse: moderateCourse(false), impersonateUser };
+}
+
+module.exports = { createAdminController };

@@ -1,391 +1,170 @@
 const asyncHandler = require('express-async-handler');
-const stripe = require('../config/stripe');
-const Course = require('../models/Course');
-const Purchase = require('../models/Purchase');
-const Progress = require('../models/Progress');
-const Coupon = require('../models/Coupon');
+const { randomUUID } = require('node:crypto');
+const { getStripe } = require('../config/stripe');
+const { getPool } = require('../data/pool');
+const { transaction } = require('../data/transaction');
+const { loadAccess } = require('../data/access');
+const { fail, uuid, audit } = require('../middleware/http');
+const { codeOf } = require('./couponController');
+const purchases = require('../data/purchases');
+const coupons = require('../data/coupons');
+const policy = require('../auth/policy');
 const { generateInvoicePDF } = require('../services/invoiceService');
 
-// @desc    Create Stripe checkout session
-// @route   POST /api/purchase/checkout
-// @access  Private
-const createCheckoutSession = asyncHandler(async (req, res) => {
-    const { courseId, couponCode } = req.body;
+const paidEvents = new Set(['checkout.session.completed', 'checkout.session.async_payment_succeeded']);
+const failedEvents = new Set(['checkout.session.expired', 'checkout.session.async_payment_failed']);
 
-    // Find the course
-    const course = await Course.findOne({
-        _id: courseId,
-        isMarketplace: true,
-        status: 'Published'
-    });
+function paymentMatches(purchase, session) {
+    return session.payment_status === 'paid' && session.currency === purchase.currency.toLowerCase() &&
+        session.amount_total === Math.round(purchase.amount * 100) && typeof session.payment_intent === 'string';
+}
 
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
+function createPurchaseController({ getDb = getPool, stripe = getStripe, webhookSecret = () => process.env.STRIPE_WEBHOOK_SECRET } = {}) {
+    const clientUrl = () => (process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/$/, '');
+    const success = id => `${clientUrl()}/checkout/success?session_id=${encodeURIComponent(id)}`;
+
+    async function confirmed(db, purchase, session) {
+        if (purchase?.status !== 'pending') return;
+        if (!paymentMatches(purchase, session)) throw new Error('Stripe payment does not match the order');
+        await purchases.complete(db, purchase, session.payment_intent);
     }
 
-    // Check if user already purchased this course
-    const existingPurchase = await Purchase.findOne({
-        user: req.user.id,
-        course: courseId,
-        status: 'completed'
-    });
+    const createCheckoutSession = asyncHandler(async (req, res) => {
+        const body = req.body ?? {};
+        const courseId = uuid(res, body.courseId, 'course');
+        const code = body.couponCode == null || body.couponCode === '' ? null : codeOf(res, body.couponCode);
+        const userId = req.user.id;
+        const checkout = await transaction(getDb(), async db => {
+            await purchases.checkoutLock(db, userId, courseId);
+            const access = await loadAccess(db, req.user, courseId);
+            if (!access || !policy.listedCourse(access.course)) fail(res, 404, 'Course not found');
+            if (!policy.can.buyCourse(access)) fail(res, 403, 'You cannot purchase your own course');
+            const course = access.course;
 
-    if (existingPurchase) {
-        res.status(400);
-        throw new Error('You have already purchased this course');
-    }
-
-    // Check if user is the course owner
-    if (course.user.toString() === req.user.id) {
-        res.status(400);
-        throw new Error('You cannot purchase your own course');
-    }
-
-    // Remove any previous pending/failed purchase to avoid duplicate key error
-    await Purchase.deleteOne({
-        user: req.user.id,
-        course: courseId,
-        status: { $in: ['pending', 'failed'] }
-    });
-
-    const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
-
-    let finalPrice = course.price;
-    let discountAmount = 0;
-    let couponApplied = null;
-
-    // Apply coupon if provided
-    if (couponCode) {
-        const coupon = await Coupon.findOne({
-            code: couponCode.toUpperCase(),
-            course: courseId
-        });
-
-        if (coupon) {
-            const validity = coupon.isValid();
-            if (validity.valid) {
-                discountAmount = coupon.calculateDiscount(course.price);
-                finalPrice = course.price - discountAmount;
-                couponApplied = coupon._id;
+            const existing = await purchases.byUser(db, course.id, userId, true);
+            if (existing?.status === 'completed' || existing?.status === 'refunded') fail(res, 409, 'This course already has a purchase');
+            if (existing?.status === 'pending') {
+                const provider = stripe();
+                if (!provider) fail(res, 503, 'Checkout is unavailable');
+                const session = await provider.checkout.sessions.retrieve(existing.stripeSessionId);
+                if (session.payment_status === 'paid') {
+                    await confirmed(db, existing, session);
+                    return { sessionId: session.id, url: success(session.id) };
+                }
+                if (session.status === 'open' && session.url) return { sessionId: session.id, url: session.url };
+                if (session.status !== 'expired') fail(res, 409, 'Payment is still processing');
+                await purchases.expire(db, existing._id);
             }
-        }
-    }
 
-    // Ensure price is at least 1 (Stripe minimum)
-    finalPrice = Math.max(finalPrice, 1);
-
-    // Create Stripe checkout session
-    const session = await stripe.checkout.sessions.create({
-        payment_method_types: ['card'],
-        line_items: [
-            {
-                price_data: {
-                    currency: course.currency.toLowerCase(),
-                    product_data: {
-                        name: course.title,
-                        description: course.description.substring(0, 500),
-                        images: course.thumbnail ? [course.thumbnail] : []
-                    },
-                    unit_amount: Math.round(finalPrice * 100) // Stripe uses cents
-                },
-                quantity: 1
+            let couponId = null;
+            let finalPrice = course.price;
+            let discountAmount = 0;
+            if (code) {
+                const lock = await coupons.byCode(db, course.id, code, true);
+                const coupon = lock && await coupons.byCode(db, course.id, code);
+                const quote = coupons.quote(coupon, course.price);
+                if (!quote) fail(res, 400, 'Coupon is invalid, expired, or fully used');
+                ({ finalPrice, discountAmount } = quote);
+                couponId = coupon._id;
             }
-        ],
-        mode: 'payment',
-        billing_address_collection: 'required',
-        success_url: `${clientUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${clientUrl}/marketplace/course/${courseId}`,
-        customer_email: req.user.email,
-        metadata: {
-            courseId: courseId,
-            userId: req.user.id,
-            instructorId: course.user.toString(),
-            couponId: couponApplied ? couponApplied.toString() : '',
-            discountAmount: discountAmount.toString()
-        }
-    });
 
-    // Generate invoice number at checkout initiation
-    const invoiceNumber = await Purchase.generateInvoiceNumber();
+            const order = { userId, courseId: course.id, instructorId: course.ownerId, currency: course.currency,
+                amount: finalPrice, originalPrice: course.price, discountAmount, couponId };
+            if (finalPrice === 0) {
+                const sessionId = `free_${randomUUID()}`;
+                const purchase = await purchases.pending(db, { ...order, sessionId });
+                if (!purchase) fail(res, 409, 'Purchase already exists');
+                await purchases.complete(db, purchase, '');
+                return { sessionId, url: success(sessionId) };
+            }
 
-    // Create pending purchase record with invoice
-    await Purchase.create({
-        user: req.user.id,
-        course: courseId,
-        instructor: course.user,
-        amount: finalPrice,
-        originalPrice: course.price,
-        currency: course.currency,
-        stripeSessionId: session.id,
-        status: 'pending',
-        couponApplied: couponApplied,
-        discountAmount: discountAmount,
-        invoiceNumber: invoiceNumber,
-        invoiceStatus: 'created'
-    });
-
-    res.status(200).json({
-        sessionId: session.id,
-        url: session.url
-    });
-});
-
-// @desc    Handle Stripe webhook
-// @route   POST /api/purchase/webhook
-// @access  Public (Stripe)
-const handleStripeWebhook = asyncHandler(async (req, res) => {
-    const sig = req.headers['stripe-signature'];
-    let event;
-
-    try {
-        event = stripe.webhooks.constructEvent(
-            req.body,
-            sig,
-            process.env.STRIPE_WEBHOOK_SECRET
-        );
-    } catch (err) {
-        console.error('Webhook signature verification failed:', err.message);
-        return res.status(400).send(`Webhook Error: ${err.message}`);
-    }
-
-    // Handle the event
-    switch (event.type) {
-        case 'checkout.session.completed':
-            const session = event.data.object;
-            await handleSuccessfulPayment(session);
-            break;
-        case 'checkout.session.expired':
-            const expiredSession = event.data.object;
-            await handleExpiredSession(expiredSession);
-            break;
-        default:
-            console.log(`Unhandled event type ${event.type}`);
-    }
-
-    res.status(200).json({ received: true });
-});
-
-// Helper function to handle successful payment
-const handleSuccessfulPayment = async (session) => {
-    const { courseId, userId, couponId } = session.metadata;
-
-    // Update purchase status and mark invoice as paid
-    const purchase = await Purchase.findOneAndUpdate(
-        { stripeSessionId: session.id },
-        {
-            status: 'completed',
-            stripePaymentIntentId: session.payment_intent,
-            purchasedAt: new Date(),
-            invoiceStatus: 'paid'
-        },
-        { new: true }
-    );
-
-    if (!purchase) {
-        console.error('Purchase not found for session:', session.id);
-        return;
-    }
-
-    // Increment coupon usage
-    if (couponId) {
-        await Coupon.findByIdAndUpdate(couponId, {
-            $inc: { usedCount: 1 }
+            const provider = stripe();
+            if (!provider) fail(res, 503, 'Checkout is unavailable');
+            const session = await provider.checkout.sessions.create({
+                mode: 'payment', payment_method_types: ['card'], customer_email: req.user.email,
+                line_items: [{ price_data: { currency: course.currency.toLowerCase(),
+                    product_data: { name: course.title, description: course.title },
+                    unit_amount: Math.round(finalPrice * 100) }, quantity: 1 }],
+                success_url: `${clientUrl()}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
+                cancel_url: `${clientUrl()}/marketplace/course/${course.id}`
+            });
+            const purchase = await purchases.pending(db, { ...order, sessionId: session.id });
+            if (!purchase) fail(res, 409, 'Purchase already exists');
+            return { sessionId: session.id, url: session.url };
         });
-    }
-
-    // Increment course enrollment count
-    await Course.findByIdAndUpdate(courseId, {
-        $inc: { enrollmentCount: 1 }
+        audit(res, 'Checkout Started', courseId);
+        res.json(checkout);
     });
 
-    // Create progress record for the student
-    const existingProgress = await Progress.findOne({
-        student: userId,
-        course: courseId
-    });
-
-    if (!existingProgress) {
-        await Progress.create({
-            student: userId,
-            course: courseId,
-            completedLectures: []
-        });
-    }
-
-    console.log(`Payment successful for course ${courseId} by user ${userId}`);
-};
-
-// Helper function to handle expired session
-const handleExpiredSession = async (session) => {
-    await Purchase.findOneAndUpdate(
-        { stripeSessionId: session.id },
-        { status: 'failed' }
-    );
-};
-
-// @desc    Get user's purchased courses
-// @route   GET /api/purchase/my-purchases
-// @access  Private
-const getMyPurchases = asyncHandler(async (req, res) => {
-    const purchases = await Purchase.find({
-        user: req.user.id,
-        status: 'completed'
-    })
-        .populate({
-            path: 'course',
-            select: 'title description thumbnail category level rating enrollmentCount sections'
-        })
-        .populate('instructor', 'name profileImage')
-        .sort({ purchasedAt: -1 });
-
-    res.status(200).json(purchases);
-});
-
-// @desc    Verify if user has purchased a course
-// @route   GET /api/purchase/verify/:courseId
-// @access  Private
-const verifyPurchase = asyncHandler(async (req, res) => {
-    const { courseId } = req.params;
-
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    // Check if user is the course owner
-    if (course.user.toString() === req.user.id) {
-        return res.status(200).json({
-            hasPurchased: true,
-            isOwner: true
-        });
-    }
-
-    // Check if user is admin
-    if (req.user.role === 'admin') {
-        return res.status(200).json({
-            hasPurchased: true,
-            isAdmin: true
-        });
-    }
-
-    // Check for completed purchase
-    const purchase = await Purchase.findOne({
-        user: req.user.id,
-        course: courseId,
-        status: 'completed'
-    });
-
-    res.status(200).json({
-        hasPurchased: !!purchase,
-        purchaseDate: purchase?.purchasedAt
-    });
-});
-
-// @desc    Get checkout session status
-// @route   GET /api/purchase/session/:sessionId
-// @access  Private
-const getSessionStatus = asyncHandler(async (req, res) => {
-    const { sessionId } = req.params;
-
-    let purchase = await Purchase.findOne({
-        stripeSessionId: sessionId,
-        user: req.user.id
-    }).populate('course', 'title');
-
-    if (!purchase) {
-        res.status(404);
-        throw new Error('Session not found');
-    }
-
-    // If still pending, verify directly with Stripe (handles cases where webhook hasn't fired)
-    if (purchase.status === 'pending') {
+    const handleStripeWebhook = asyncHandler(async (req, res) => {
+        const provider = stripe();
+        const secret = webhookSecret();
+        if (!provider || !secret) fail(res, 503, 'Payments are unavailable');
+        let event;
         try {
-            const session = await stripe.checkout.sessions.retrieve(sessionId);
-            if (session.payment_status === 'paid') {
-                await handleSuccessfulPayment(session);
-                purchase = await Purchase.findOne({
-                    stripeSessionId: sessionId,
-                    user: req.user.id
-                }).populate('course', 'title');
-            }
-        } catch (err) {
-            console.error('Stripe session verification failed:', err.message);
+            event = provider.webhooks.constructEvent(req.body, req.headers['stripe-signature'], secret);
+        } catch {
+            fail(res, 400, 'Invalid Stripe signature');
         }
-    }
-
-    res.status(200).json({
-        status: purchase.status,
-        course: purchase.course
+        if (paidEvents.has(event.type) || failedEvents.has(event.type)) {
+            await transaction(getDb(), async db => {
+                if (!await purchases.recordEvent(db, event.id, event.type)) return;
+                const session = event.data.object;
+                const purchase = await purchases.bySession(db, session.id, null, true);
+                if (!purchase) return;
+                if (failedEvents.has(event.type)) await purchases.expire(db, purchase._id);
+                else if (session.payment_status === 'paid') await confirmed(db, purchase, session);
+            });
+        }
+        res.json({ received: true });
     });
-});
 
-// @desc    Get invoice data (shareable - public by invoice number)
-// @route   GET /api/purchase/invoice/:invoiceNumber
-// @access  Public
-const getInvoiceData = asyncHandler(async (req, res) => {
-    const { invoiceNumber } = req.params;
-
-    const purchase = await Purchase.findOne({ invoiceNumber })
-        .populate('user', 'name email')
-        .populate('course', 'title description category level')
-        .populate('instructor', 'name');
-
-    if (!purchase) {
-        res.status(404);
-        throw new Error('Invoice not found');
-    }
-
-    res.status(200).json({
-        invoiceNumber: purchase.invoiceNumber,
-        invoiceStatus: purchase.invoiceStatus,
-        date: purchase.purchasedAt || purchase.createdAt,
-        student: {
-            name: purchase.user?.name,
-            email: purchase.user?.email
-        },
-        course: {
-            title: purchase.course?.title,
-            category: purchase.course?.category,
-            level: purchase.course?.level
-        },
-        instructor: {
-            name: purchase.instructor?.name
-        },
-        amount: purchase.amount,
-        originalPrice: purchase.originalPrice,
-        discountAmount: purchase.discountAmount,
-        currency: purchase.currency,
-        paymentId: purchase.stripePaymentIntentId
+    const getMyPurchases = asyncHandler(async (req, res) => res.json(await purchases.mine(getDb(), req.user.id)));
+    const verifyPurchase = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const access = await loadAccess(db, req.user, req.params.courseId);
+        if (!access) fail(res, 404, 'Course not found');
+        if (access.isOwner) return res.json({ hasPurchased: true, isOwner: true });
+        if (policy.isAdmin(req.user)) return res.json({ hasPurchased: true, isAdmin: true });
+        const purchase = await purchases.byUser(db, access.course.id, req.user.id);
+        if (!purchase && !policy.canReadCourse(access, access.course)) fail(res, 404, 'Course not found');
+        res.json({ hasPurchased: purchase?.status === 'completed', purchaseDate: purchase?.status === 'completed' ? purchase.purchasedAt : undefined });
     });
-});
+    const getSessionStatus = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const id = req.params.sessionId;
+        if (!/^(?:cs_|free_)[a-zA-Z0-9_-]{1,200}$/.test(id)) fail(res, 404, 'Session not found');
+        let purchase = await purchases.bySession(db, id, req.user.id);
+        if (!purchase) fail(res, 404, 'Session not found');
+        const provider = purchase.status === 'pending' && stripe();
+        if (provider) {
+            try {
+                const session = await provider.checkout.sessions.retrieve(id);
+                if (session.payment_status === 'paid') {
+                    await transaction(db, async client => confirmed(client, await purchases.bySession(client, id, req.user.id, true), session));
+                    purchase = await purchases.bySession(db, id, req.user.id);
+                }
+            } catch (error) {
+                console.error('Checkout reconciliation failed.', error.code ?? error.name);
+            }
+        }
+        res.json({ status: purchase.status, course: purchase.course });
+    });
 
-// @desc    Download invoice as PDF
-// @route   GET /api/purchase/invoice/:invoiceNumber/pdf
-// @access  Public
-const downloadInvoicePDF = asyncHandler(async (req, res) => {
-    const { invoiceNumber } = req.params;
+    const invoice = pdf => asyncHandler(async (req, res) => {
+        const key = req.params.invoiceNumber;
+        const purchase = /^INV-\d{4}-\d{5,}$/.test(key) && await purchases.invoice(getDb(), key);
+        if (!purchase || !policy.can.readInvoice(req.user, purchase)) fail(res, 404, 'Invoice not found');
+        res.set('Cache-Control', 'private, no-store');
+        if (pdf) return generateInvoicePDF(purchase, res);
+        const { invoiceNumber, invoiceStatus, purchasedAt, user: student, course, instructor, amount, originalPrice,
+            discountAmount, currency, stripePaymentIntentId: paymentId } = purchase;
+        res.json({ invoiceNumber, invoiceStatus, date: purchasedAt, student, course, instructor, amount,
+            originalPrice, discountAmount, currency, paymentId });
+    });
 
-    const purchase = await Purchase.findOne({ invoiceNumber })
-        .populate('user', 'name email')
-        .populate('course', 'title description category level')
-        .populate('instructor', 'name');
+    return { createCheckoutSession, handleStripeWebhook, getMyPurchases, verifyPurchase, getSessionStatus,
+        getInvoiceData: invoice(false), downloadInvoicePDF: invoice(true) };
+}
 
-    if (!purchase) {
-        res.status(404);
-        throw new Error('Invoice not found');
-    }
-
-    generateInvoicePDF(purchase, res);
-});
-
-module.exports = {
-    createCheckoutSession,
-    handleStripeWebhook,
-    getMyPurchases,
-    verifyPurchase,
-    getSessionStatus,
-    getInvoiceData,
-    downloadInvoicePDF
-};
+module.exports = { createPurchaseController };

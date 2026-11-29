@@ -282,6 +282,14 @@ const InstructorDashboard = () => {
                                     </div>
                                 </div>
 
+                                {earnings.balances?.filter(row => row.currency !== 'INR').map(row => (
+                                    <div key={row.currency} className="mb-4 flex flex-wrap gap-4 rounded-lg border border-zinc-200 p-4 text-sm dark:border-zinc-800">
+                                        <strong>{row.currency}</strong>
+                                        <span>Earned {row.totalEarnings.toFixed(2)}</span>
+                                        <span>Paid out {row.totalPaidOut.toFixed(2)}</span>
+                                        <span>Pending {row.pendingAmount.toFixed(2)}</span>
+                                    </div>
+                                ))}
                                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                                     {/* Monthly Earnings */}
                                     <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800">

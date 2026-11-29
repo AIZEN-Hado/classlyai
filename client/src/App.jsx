@@ -32,7 +32,6 @@ const QuizAnalytics = lazy(() => import('./pages/quiz/QuizAnalytics'));
 const StudentDashboard = lazy(() => import('./pages/student/StudentDashboard'));
 const StudentDetail = lazy(() => import('./pages/student/StudentDetail'));
 const StudentProgressDetail = lazy(() => import('./pages/student/StudentProgressDetail'));
-const StudentAISettings = lazy(() => import('./pages/student/StudentAISettings'));
 const AIChatPage = lazy(() => import('./pages/student/AIChatPage'));
 
 // Marketplace
@@ -47,7 +46,6 @@ const InstructorDashboard = lazy(() => import('./pages/instructor/InstructorDash
 const InstructorCoupons = lazy(() => import('./pages/instructor/InstructorCoupons'));
 const CreateMarketplaceCourse = lazy(() => import('./pages/instructor/CreateMarketplaceCourse'));
 const BecomeInstructor = lazy(() => import('./pages/instructor/BecomeInstructor'));
-const AISettings = lazy(() => import('./pages/instructor/AISettings'));
 const InstructorPaymentSettings = lazy(() => import('./pages/instructor/InstructorPaymentSettings'));
 
 // Admin
@@ -237,10 +235,9 @@ function App() {
 
                   {/* AI Chat - any logged-in user */}
                   <Route path="/ai-chat" element={<ProtectedRoute><AIChatPage /></ProtectedRoute>} />
-                  <Route path="/ai-settings" element={<ProtectedRoute><StudentAISettings /></ProtectedRoute>} />
 
                   {/* Invoice - public (shareable via link) */}
-                  <Route path="/invoice/:invoiceNumber" element={<InvoicePage />} />
+                  <Route path="/invoice/:invoiceNumber" element={<ProtectedRoute><InvoicePage /></ProtectedRoute>} />
 
 
                   {/* Instructor routes */}
@@ -250,7 +247,6 @@ function App() {
                   <Route path="/instructor/courses" element={<InstructorRoute><InstructorDashboard /></InstructorRoute>} />
                   <Route path="/instructor/course/:id/edit" element={<InstructorRoute><CourseManage /></InstructorRoute>} />
                   <Route path="/instructor/course/:id/coupons" element={<InstructorRoute><InstructorCoupons /></InstructorRoute>} />
-                  <Route path="/instructor/ai-settings" element={<InstructorRoute><AISettings /></InstructorRoute>} />
                   <Route path="/instructor/payment-settings" element={<InstructorRoute><InstructorPaymentSettings /></InstructorRoute>} />
 
                   {/* 404 Not Found - Catch all undefined routes */}

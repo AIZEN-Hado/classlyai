@@ -1,228 +1,98 @@
 const asyncHandler = require('express-async-handler');
-const Broadcast = require('../models/Broadcast');
-const Course = require('../models/Course');
-const Progress = require('../models/Progress');
-const BroadcastView = require('../models/BroadcastView');
+const { getPool } = require('../data/pool');
+const { loadAccess } = require('../data/access');
+const broadcasts = require('../data/broadcasts');
+const { notifyCourseStudents } = require('../data/notifications');
+const { priorities } = require('./notificationController');
+const { fail, text, pageParams, audit } = require('../middleware/http');
+const policy = require('../auth/policy');
 
-// @desc    Create broadcast
-// @route   POST /api/broadcasts/course/:courseId
-// @access  Private (Admin, Course Owner, or Broadcaster)
-const createBroadcast = asyncHandler(async (req, res) => {
-    const { title, message, priority } = req.body;
+function read(res, body, creating = false) {
+    const priority = body.priority ?? (creating ? 'normal' : null);
+    const isActive = body.isActive;
+    if (priority !== null && !priorities.includes(priority)) fail(res, 400, 'Invalid priority');
+    if (isActive !== undefined && typeof isActive !== 'boolean') fail(res, 400, 'Invalid active status');
+    return {
+        title: text(res, body.title, 'title', 200, { required: creating || body.title !== undefined, fallback: null }),
+        message: text(res, body.message, 'message', 5000, { required: creating || body.message !== undefined, fallback: null }),
+        priority, isActive
+    };
+}
 
-    if (!title || !message) {
-        res.status(400);
-        throw new Error('Please add title and message');
+function createBroadcastController({ getDb = getPool } = {}) {
+    async function courseAccess(req, res, id = req.params.courseId) {
+        const access = await loadAccess(getDb(), req.user, id);
+        if (!access || !policy.canReadCourse(access, access.course)) fail(res, 404, 'Course not found');
+        if (!policy.can.readBroadcasts(access)) fail(res, 403, 'Course membership is required');
+        return access;
     }
 
-    // Course is attached by verifyBroadcastPermission middleware
-    const course = req.course;
-
-    const broadcast = await Broadcast.create({
-        course: course._id,
-        createdBy: req.user.id,
-        title,
-        message,
-        priority: priority || 'normal'
-    });
-
-    // Populate createdBy for response
-    await broadcast.populate('createdBy', 'name');
-
-    // Notification trigger: new broadcast
-    if (course.notificationSettings?.newBroadcast) {
-        const { notifyCourseStudents } = require('./notificationController');
-        notifyCourseStudents(course._id, {
-            title: `Announcement: ${broadcast.title}`,
-            message: broadcast.message?.substring(0, 150) || '',
-            type: 'broadcast',
-            link: `/course/${course._id}?tab=announcements`,
-            priority: broadcast.priority || 'normal'
-        });
-    }
-
-    res.status(201).json(broadcast);
-});
-
-// @desc    Get broadcasts for a course (for course owner/admin/broadcasters)
-// @route   GET /api/broadcasts/course/:courseId
-// @access  Private (Admin, Course Owner, or Broadcaster)
-const getCourseBroadcasts = asyncHandler(async (req, res) => {
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 5;
-    const skip = (page - 1) * limit;
-
-    const total = await Broadcast.countDocuments({ course: req.params.courseId });
-    const broadcasts = await Broadcast.find({ course: req.params.courseId })
-        .populate('createdBy', 'name email')
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit);
-
-    res.status(200).json({
-        broadcasts,
-        pagination: {
-            page,
-            limit,
-            total,
-            pages: Math.ceil(total / limit)
+    const createBroadcast = asyncHandler(async (req, res) => {
+        const access = await courseAccess(req, res);
+        if (!policy.can.postBroadcast(access)) fail(res, 403, 'Not authorized to post announcements');
+        const db = getDb();
+        const course = access.course.id;
+        const row = await broadcasts.save(db, { course, author: req.user.id, ...read(res, req.body ?? {}, true) });
+        if (access.course.notifyNewBroadcast && policy.canReadCourse({}, access.course)) {
+            notifyCourseStudents(db, course, { title: `Announcement: ${row.title}`, message: row.message.slice(0, 150),
+                type: 'broadcast', priority: row.priority, link: `/course/${course}?tab=announcements` })
+                .catch(error => console.error('Announcement notification failed.', error.code ?? error.name));
         }
+        audit(res, 'Broadcast Created', course);
+        res.status(201).json(row);
     });
-});
 
-// @desc    Get active broadcasts for enrolled student
-// @route   GET /api/broadcasts/course/:courseId/active
-// @access  Private (Enrolled students)
-const getActiveBroadcasts = asyncHandler(async (req, res) => {
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 5;
-    const skip = (page - 1) * limit;
+    const list = active => asyncHandler(async (req, res) => {
+        const access = await courseAccess(req, res);
+        if (!active && !policy.can.postBroadcast(access)) fail(res, 403, 'Not authorized to manage announcements');
+        res.json(await broadcasts.list(getDb(), access.course.id, active || !policy.can.manageContent(access), pageParams(req, res, 5)));
+    });
 
-    const query = { course: req.params.courseId, isActive: true };
-    const total = await Broadcast.countDocuments(query);
-    const broadcasts = await Broadcast.find(query)
-        .populate('createdBy', 'name email')
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit);
-
-    res.status(200).json({
-        broadcasts,
-        pagination: {
-            page,
-            limit,
-            total,
-            pages: Math.ceil(total / limit)
+    const change = deleting => asyncHandler(async (req, res) => {
+        const db = getDb();
+        const id = req.params.id;
+        const row = await broadcasts.find(db, id);
+        if (!row) fail(res, 404, 'Announcement not found');
+        const access = await courseAccess(req, res, row.course);
+        if (!policy.can.editBroadcast(access, row.authorId === req.user.id)) fail(res, 403, 'Not authorized to change this announcement');
+        audit(res, deleting ? 'Broadcast Deleted' : 'Broadcast Updated', row.course);
+        if (deleting) {
+            if (!(await db.query('DELETE FROM classly.broadcasts WHERE id = $1', [id])).rowCount) fail(res, 404, 'Announcement not found');
+            return res.json({ id, message: 'Broadcast deleted' });
         }
-    });
-});
-
-// @desc    Update broadcast
-// @route   PUT /api/broadcasts/:id
-// @access  Private (Admin, Course Owner, or Broadcast Creator)
-const updateBroadcast = asyncHandler(async (req, res) => {
-    // Broadcast is attached by verifyBroadcastOwnership middleware
-    const broadcast = req.broadcast;
-
-    const { title, message, priority, isActive } = req.body;
-
-    broadcast.title = title || broadcast.title;
-    broadcast.message = message || broadcast.message;
-    broadcast.priority = priority || broadcast.priority;
-    if (isActive !== undefined) {
-        broadcast.isActive = isActive;
-    }
-
-    await broadcast.save();
-    await broadcast.populate('createdBy', 'name');
-    res.status(200).json(broadcast);
-});
-
-// @desc    Delete broadcast
-// @route   DELETE /api/broadcasts/:id
-// @access  Private (Admin, Course Owner, or Broadcast Creator)
-const deleteBroadcast = asyncHandler(async (req, res) => {
-    // Broadcast is attached by verifyBroadcastOwnership middleware
-    const broadcast = req.broadcast;
-
-    await broadcast.deleteOne();
-    res.status(200).json({ id: req.params.id, message: 'Broadcast deleted' });
-});
-
-// @desc    Check if current user can broadcast
-// @route   GET /api/broadcasts/course/:courseId/can-broadcast
-// @access  Private
-const checkBroadcastPermission = asyncHandler(async (req, res) => {
-    const course = await Course.findById(req.params.courseId);
-
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    const userId = req.user.id;
-    const isAdmin = req.user.role === 'admin';
-    const isOwner = course.user.toString() === userId;
-
-    // Check if user is a teacher
-    const CourseTeacher = require('../models/CourseTeacher');
-    const teacherRecord = await CourseTeacher.findOne({ course: course._id, teacher: userId });
-    const isTeacher = !!teacherRecord;
-
-    // Check if user is enrolled
-    const isEnrolled = await Progress.exists({ student: userId, course: course._id });
-    const canStudentBroadcast = course.allowStudentBroadcasts && isEnrolled;
-
-    res.status(200).json({
-        canBroadcast: isAdmin || isOwner || isTeacher || canStudentBroadcast,
-        isOwner: isAdmin || isOwner,
-        isTeacher,
-        allowStudentBroadcasts: course.allowStudentBroadcasts
-    });
-});
-
-// @desc    Mark broadcasts as read (update last viewed timestamp)
-// @route   POST /api/broadcasts/course/:courseId/mark-read
-// @access  Private
-const markBroadcastsAsRead = asyncHandler(async (req, res) => {
-    const userId = req.user.id;
-    const courseId = req.params.courseId;
-
-    // Update or create the view record with current timestamp
-    await BroadcastView.findOneAndUpdate(
-        { user: userId, course: courseId },
-        { lastViewedAt: new Date() },
-        { upsert: true, new: true }
-    );
-
-    res.status(200).json({ success: true });
-});
-
-// @desc    Get unread broadcast count for a course
-// @route   GET /api/broadcasts/course/:courseId/unread-count
-// @access  Private
-const getUnreadCount = asyncHandler(async (req, res) => {
-    const userId = req.user.id;
-    const courseId = req.params.courseId;
-
-    // Get user's last view time for this course
-    const viewRecord = await BroadcastView.findOne({ user: userId, course: courseId });
-    const lastViewedAt = viewRecord ? viewRecord.lastViewedAt : new Date(0); // If never viewed, use epoch
-
-    // Count broadcasts created after the last view time (excluding user's own broadcasts)
-    const unreadCount = await Broadcast.countDocuments({
-        course: courseId,
-        isActive: true,
-        createdAt: { $gt: lastViewedAt },
-        createdBy: { $ne: userId } // Don't count user's own broadcasts as unread
+        const saved = await broadcasts.save(db, { id, ...read(res, req.body ?? {}) });
+        if (!saved) fail(res, 404, 'Announcement not found');
+        res.json(saved);
     });
 
-    res.status(200).json({ unreadCount });
-});
-
-// @desc    Toggle allow student broadcasts setting
-// @route   PUT /api/broadcasts/course/:courseId/settings
-// @access  Private (Admin or Course Owner)
-const toggleStudentBroadcasts = asyncHandler(async (req, res) => {
-    // Course is attached by verifyCourseOwnership middleware
-    const course = req.course;
-
-    course.allowStudentBroadcasts = !course.allowStudentBroadcasts;
-    await course.save();
-
-    res.status(200).json({
-        allowStudentBroadcasts: course.allowStudentBroadcasts
+    const checkBroadcastPermission = asyncHandler(async (req, res) => {
+        const access = await courseAccess(req, res);
+        res.json({ canBroadcast: policy.can.postBroadcast(access), isOwner: policy.can.ownCourse(access),
+            isTeacher: Boolean(access.teacher), allowStudentBroadcasts: access.course.allowStudentBroadcasts });
     });
-});
+    const markBroadcastsAsRead = asyncHandler(async (req, res) => {
+        const access = await courseAccess(req, res);
+        await broadcasts.markRead(getDb(), access.course.id, req.user.id);
+        res.locals.activity = { skip: true };
+        res.json({ success: true });
+    });
+    const getUnreadCount = asyncHandler(async (req, res) => {
+        const access = await courseAccess(req, res);
+        res.json(await broadcasts.unread(getDb(), access.course.id, req.user.id));
+    });
+    const toggleStudentBroadcasts = asyncHandler(async (req, res) => {
+        const access = await courseAccess(req, res);
+        if (!policy.can.ownCourse(access)) fail(res, 403, 'Not authorized to change course settings');
+        const { rows: [row] } = await getDb().query(`
+            UPDATE classly.courses SET allow_student_broadcasts = NOT allow_student_broadcasts
+            WHERE id = $1 RETURNING allow_student_broadcasts AS "allowStudentBroadcasts"
+        `, [access.course.id]);
+        if (!row) fail(res, 404, 'Course not found');
+        audit(res, 'Broadcast Settings Updated', access.course.id);
+        res.json(row);
+    });
+    return { createBroadcast, getCourseBroadcasts: list(false), getActiveBroadcasts: list(true), updateBroadcast: change(false),
+        deleteBroadcast: change(true), checkBroadcastPermission, markBroadcastsAsRead, getUnreadCount, toggleStudentBroadcasts };
+}
 
-module.exports = {
-    createBroadcast,
-    getCourseBroadcasts,
-    getActiveBroadcasts,
-    updateBroadcast,
-    deleteBroadcast,
-    checkBroadcastPermission,
-    toggleStudentBroadcasts,
-    markBroadcastsAsRead,
-    getUnreadCount
-};
+module.exports = { createBroadcastController };

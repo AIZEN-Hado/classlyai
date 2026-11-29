@@ -1,16 +1,15 @@
-const express = require('express');
-const router = express.Router();
-const {
-    getMarketplaceCourses,
-    getMarketplaceCourse,
-    searchMarketplace,
-    getCategories
-} = require('../controllers/marketplaceController');
+const { routerWithIds } = require('../middleware/http');
+const { createMarketplaceController } = require('../controllers/marketplaceController');
 
-// All routes are public
-router.get('/', getMarketplaceCourses);
-router.get('/search', searchMarketplace);
-router.get('/categories', getCategories);
-router.get('/:id', getMarketplaceCourse);
+function createMarketplaceRouter(options = {}) {
+    const router = routerWithIds('id');
+    const market = createMarketplaceController(options);
+    router.get('/', market.getMarketplaceCourses);
+    router.get('/search', market.searchMarketplace);
+    router.get('/categories', market.getCategories);
+    router.get('/:id', market.getMarketplaceCourse);
+    return router;
+}
 
-module.exports = router;
+module.exports = createMarketplaceRouter();
+module.exports.createMarketplaceRouter = createMarketplaceRouter;

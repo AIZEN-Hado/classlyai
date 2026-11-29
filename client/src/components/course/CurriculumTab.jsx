@@ -197,7 +197,7 @@ const CurriculumTab = ({
                                     type="button"
                                     onClick={onToggleStudentAI}
                                     className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors shrink-0 ${course.allowStudentAI ? 'bg-blue-600' : 'bg-zinc-300 dark:bg-zinc-600'}`}
-                                    title={course.allowStudentAI ? 'AI Access: ON — Students without their own API key will use yours for AI chat in this course. Click to disable.' : 'AI Access: OFF — Students need their own API key for AI chat. Click to let them use yours.'}
+                                    title={course.allowStudentAI ? 'Course tutor enabled. Click to disable.' : 'Course tutor disabled. Click to enable.'}
                                 >
                                     <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform shadow-sm ${course.allowStudentAI ? 'translate-x-[18px]' : 'translate-x-[3px]'}`} />
                                 </button>

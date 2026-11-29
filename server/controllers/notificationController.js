@@ -1,187 +1,77 @@
 const asyncHandler = require('express-async-handler');
-const Notification = require('../models/Notification');
-const Progress = require('../models/Progress');
+const { getPool } = require('../data/pool');
+const { isId, loadAccess } = require('../data/access');
+const notifications = require('../data/notifications');
+const courses = require('../data/courses');
+const policy = require('../auth/policy');
+const { fail, text, pageParams, audit } = require('../middleware/http');
 
-// Helper: Create notifications for all enrolled students of a course
-const notifyCourseStudents = async (courseId, { title, message, type, link, priority }) => {
-    try {
-        const progresses = await Progress.find({ course: courseId }).select('student');
-        if (!progresses.length) return;
+const priorities = ['normal', 'important', 'urgent'];
 
-        const notifications = progresses.map(p => ({
-            user: p.student,
-            course: courseId,
-            title,
-            message: message || '',
-            type,
-            link: link || '',
-            priority: priority || 'normal'
-        }));
-
-        await Notification.insertMany(notifications);
-    } catch (err) {
-        console.error('Failed to create notifications:', err.message);
+function createNotificationController({ getDb = getPool } = {}) {
+    async function courseAccess(req, res) {
+        const access = await loadAccess(getDb(), req.user, req.params.courseId);
+        if (!access) fail(res, 404, 'Course not found');
+        return access;
     }
-};
 
-// Helper: Create notification for a single user
-const notifyUser = async (userId, { courseId, title, message, type, link, priority }) => {
-    try {
-        await Notification.create({
-            user: userId,
-            course: courseId,
-            title,
-            message: message || '',
-            type,
-            link: link || '',
-            priority: priority || 'normal'
-        });
-    } catch (err) {
-        console.error('Failed to create notification:', err.message);
-    }
-};
+    const getNotifications = asyncHandler(async (req, res) =>
+        res.json(await notifications.inbox(getDb(), req.user.id, pageParams(req, res, 20))));
 
-// @desc    Get notifications for current user
-// @route   GET /api/notifications
-// @access  Private
-const getNotifications = asyncHandler(async (req, res) => {
-    const { page = 1, limit = 20 } = req.query;
-    const userId = req.user._id;
-
-    const total = await Notification.countDocuments({ user: userId });
-    const notifications = await Notification.find({ user: userId })
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * limit)
-        .limit(Number(limit))
-        .populate('course', 'title');
-
-    res.json({
-        notifications,
-        pagination: {
-            page: Number(page),
-            limit: Number(limit),
-            total,
-            pages: Math.ceil(total / limit)
-        }
+    const getUnreadCount = asyncHandler(async (req, res) => {
+        const { rows: [row] } = await getDb().query(
+            'SELECT count(*)::int AS count FROM classly.notifications WHERE user_id = $1 AND NOT read', [req.user.id]);
+        res.json(row);
     });
-});
 
-// @desc    Get unread notification count
-// @route   GET /api/notifications/unread-count
-// @access  Private
-const getUnreadCount = asyncHandler(async (req, res) => {
-    const count = await Notification.countDocuments({ user: req.user._id, read: false });
-    res.json({ count });
-});
-
-// @desc    Mark a single notification as read
-// @route   PUT /api/notifications/:id/read
-// @access  Private
-const markAsRead = asyncHandler(async (req, res) => {
-    const notification = await Notification.findOneAndUpdate(
-        { _id: req.params.id, user: req.user._id },
-        { read: true },
-        { new: true }
-    );
-    if (!notification) {
-        res.status(404);
-        throw new Error('Notification not found');
-    }
-    res.json(notification);
-});
-
-// @desc    Mark all notifications as read
-// @route   PUT /api/notifications/mark-all-read
-// @access  Private
-const markAllAsRead = asyncHandler(async (req, res) => {
-    await Notification.updateMany(
-        { user: req.user._id, read: false },
-        { read: true }
-    );
-    res.json({ message: 'All notifications marked as read' });
-});
-
-// @desc    Delete a notification
-// @route   DELETE /api/notifications/:id
-// @access  Private
-const deleteNotification = asyncHandler(async (req, res) => {
-    const notification = await Notification.findOneAndDelete({
-        _id: req.params.id,
-        user: req.user._id
+    const markAsRead = asyncHandler(async (req, res) => {
+        const row = await notifications.markRead(getDb(), req.user.id, req.params.id);
+        if (!row) fail(res, 404, 'Notification not found');
+        res.json(row);
     });
-    if (!notification) {
-        res.status(404);
-        throw new Error('Notification not found');
-    }
-    res.json({ message: 'Notification deleted' });
-});
 
-// @desc    Send custom notification to course students (instructor)
-// @route   POST /api/notifications/course/:courseId/send
-// @access  Instructor only
-const sendCustomNotification = asyncHandler(async (req, res) => {
-    const { title, message, priority, studentIds } = req.body;
-    if (!title) {
-        res.status(400);
-        throw new Error('Title is required');
-    }
+    const markAllAsRead = asyncHandler(async (req, res) => {
+        await getDb().query('UPDATE classly.notifications SET read = true WHERE user_id = $1 AND NOT read', [req.user.id]);
+        res.json({ message: 'All notifications marked as read' });
+    });
 
-    if (studentIds && studentIds.length > 0) {
-        // Send to specific students
-        for (const studentId of studentIds) {
-            await notifyUser(studentId, {
-                courseId: req.params.courseId,
-                title,
-                message,
-                type: 'custom',
-                priority: priority || 'normal'
-            });
+    const deleteNotification = asyncHandler(async (req, res) => {
+        const { rowCount } = await getDb().query('DELETE FROM classly.notifications WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
+        if (!rowCount) fail(res, 404, 'Notification not found');
+        res.json({ message: 'Notification deleted' });
+    });
+
+    const sendCustomNotification = asyncHandler(async (req, res) => {
+        const access = await courseAccess(req, res);
+        if (!policy.can.manageStudents(access)) fail(res, 403, 'Not authorized to notify students');
+        const body = req.body ?? {};
+        const title = text(res, body.title, 'title', 200, { required: true });
+        const message = text(res, body.message, 'message', 3000);
+        const priority = body.priority ?? 'normal';
+        if (!priorities.includes(priority)) fail(res, 400, 'Invalid notification priority');
+        if (body.studentIds !== undefined && (!Array.isArray(body.studentIds) || body.studentIds.length > 500 || !body.studentIds.every(isId))) {
+            fail(res, 400, 'Invalid student list');
         }
-        res.json({ message: `Notification sent to ${studentIds.length} student(s)` });
-    } else {
-        // Send to all enrolled students
-        await notifyCourseStudents(req.params.courseId, {
-            title,
-            message,
-            type: 'custom',
-            priority: priority || 'normal'
-        });
-        res.json({ message: 'Notification sent to all enrolled students' });
-    }
-});
+        const count = await notifications.custom(getDb(), access.course.id, { title, message, priority, studentIds: body.studentIds ?? null });
+        audit(res, 'Notification Sent', access.course.id);
+        res.json({ message: `Notification sent to ${count} student(s)`, count });
+    });
 
-// @desc    Update notification settings for a course
-// @route   PUT /api/notifications/course/:courseId/settings
-// @access  Instructor only
-const updateNotificationSettings = asyncHandler(async (req, res) => {
-    const Course = require('../models/Course');
-    const course = await Course.findById(req.params.courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    const allowed = ['newContent', 'newBroadcast', 'newQuiz', 'dueDateReminder', 'aiAccessChange', 'progressMilestone'];
-    const settings = course.notificationSettings || {};
-    for (const key of allowed) {
-        if (req.body[key] !== undefined) {
-            settings[key] = Boolean(req.body[key]);
+    const updateNotificationSettings = asyncHandler(async (req, res) => {
+        const access = await courseAccess(req, res);
+        if (!policy.can.manageCourse(access)) fail(res, 403, 'Not authorized to change course settings');
+        const allowed = ['newContent', 'newBroadcast', 'newQuiz', 'dueDateReminder', 'aiAccessChange', 'progressMilestone'];
+        const patch = Object.entries(req.body ?? {});
+        if (!patch.length || patch.some(([key, value]) => !allowed.includes(key) || typeof value !== 'boolean')) {
+            fail(res, 400, 'Invalid notification settings');
         }
-    }
-    course.notificationSettings = settings;
-    await course.save();
+        const result = await courses.update(getDb(), access.course.id, Object.fromEntries(patch));
+        if (!result) fail(res, 404, 'Course not found');
+        audit(res, 'Notification Settings Updated', access.course.id);
+        res.json({ notificationSettings: courses.toApi(result).notificationSettings });
+    });
 
-    res.json({ notificationSettings: course.notificationSettings });
-});
+    return { getNotifications, getUnreadCount, markAsRead, markAllAsRead, deleteNotification, sendCustomNotification, updateNotificationSettings };
+}
 
-module.exports = {
-    notifyCourseStudents,
-    notifyUser,
-    getNotifications,
-    getUnreadCount,
-    markAsRead,
-    markAllAsRead,
-    deleteNotification,
-    sendCustomNotification,
-    updateNotificationSettings
-};
+module.exports = { createNotificationController, priorities };

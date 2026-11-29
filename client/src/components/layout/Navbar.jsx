@@ -343,14 +343,6 @@ const Navbar = () => {
                                                     <FaChalkboardTeacher size={14} />
                                                     Instructor dashboard
                                                 </Link>
-                                                <Link
-                                                    to="/instructor/ai-settings"
-                                                    className="flex items-center gap-2 px-4 py-2 text-sm text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors"
-                                                    onClick={() => setIsMenuOpen(false)}
-                                                >
-                                                    <FaRobot size={14} />
-                                                    AI Settings
-                                                </Link>
                                             </>
                                         )}
 

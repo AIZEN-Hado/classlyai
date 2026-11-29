@@ -1,6 +1,6 @@
 # Working on Classly
 
-Classly is a React and Express learning platform (formerly "Skill Path") that is being moved from MongoDB to PostgreSQL on Neon, one domain at a time, while keeping the HTTP API the React client already uses.
+Classly is a React and Express learning platform (formerly "Skill Path") backed by PostgreSQL on Neon.
 
 - **Start at [docs/handoff.md](docs/handoff.md)** for the current state and the next step, then read [docs/porting-guide.md](docs/porting-guide.md) before moving any code. [docs/roadmap.md](docs/roadmap.md) has the order of work.
 - Check the branch, working tree and recent commits first. Preserve work in progress and continue from the first unfinished step.
@@ -20,13 +20,13 @@ Classly is a React and Express learning platform (formerly "Skill Path") that is
 | Client build and lint | `npm run build --prefix client`, `npx eslint src` in `client/` |
 | Check the trained models | `npm run check --prefix ml` |
 
-Node 24. The database tests create and drop their own scratch database (`classly_test_...`) on the server in `DATABASE_URL_DIRECT`; they never touch your data. The full suite takes about 13 minutes against Neon because every test waits on the network, so run the file for the area you changed, then the full suite once before reporting. On the author's machine Neon sometimes times out when connecting; set `NODE_OPTIONS="--dns-result-order=ipv4first --network-family-autoselection-attempt-timeout=5000"` and retry.
+Node 24. The database tests create and drop their own scratch database (`classly_test_...`) on the server in `DATABASE_URL_DIRECT`; they never touch your data. The full suite takes about 13 minutes against Neon because every test waits on the network, so run the full suite once after the implementation is ready for verification. On the author's machine Neon sometimes times out when connecting; set `NODE_OPTIONS="--dns-result-order=ipv4first --network-family-autoselection-attempt-timeout=5000"` and retry.
 
 ## Layout
 
 - `server/data/` SQL for each domain (one module per area, plain functions taking a database handle).
 - `server/auth/` token helpers and `policy.js`, the single place that decides who may do what.
-- `server/controllers/`, `server/routes/`, `server/middleware/` the HTTP layer. Ported controllers are factories (`createXController({ getDb })`); the files that still `require('../models/...')` are the unported ones.
+- `server/controllers/`, `server/routes/`, `server/middleware/` the HTTP layer. Controllers and routers accept `getDb` so integration tests can mount the complete API against a scratch database.
 - `server/db/` the connection pool, the migration runner and numbered SQL migrations.
 - `server/test/` node:test suites; database tests use `test/helpers.js`.
 - `client/` the React app (Vite, Tailwind). It expects `_id` keys and the response shapes the original API produced.

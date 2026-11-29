@@ -1,6 +1,7 @@
 // Who may do what, in one place. Routes and controllers ask here instead of comparing roles themselves.
 const roles = ['admin', 'instructor', 'student'];
 
+const isStudent = user => user?.role === 'student';
 const isAdmin = user => user?.role === 'admin';
 // Instructors sell courses and run coupons and payouts; admins may do everything an instructor may.
 const isInstructor = user => user?.role === 'instructor' || isAdmin(user);
@@ -33,7 +34,19 @@ const can = {
     editResource: (access, isUploader) => can.manageContent(access) || (isUploader && can.readResources(access)),
     readQuizzes: access => isStaff(access) || (access.enrolled && isPublished(access.course)),
     takeQuiz: (access, quiz) => access.enrolled && quizVisibleToLearners(access.course, quiz),
-    readQuizAttempt: (access, ownAttempt) => ownAttempt || permissionsOf(access).manage_students
+    readQuizAttempt: (access, ownAttempt) => ownAttempt || permissionsOf(access).manage_students,
+    readReviews: access => isStaff(access) || (isPublished(access.course) && (access.course.isMarketplace || access.enrolled)),
+    createReview: (access, purchased) => isPublished(access.course) && !access.isOwner && !access.teacher &&
+        (access.course.isMarketplace ? purchased : access.enrolled),
+    editReview: (user, authorId) => user.id === authorId,
+    deleteReview: (user, authorId) => can.editReview(user, authorId) || isAdmin(user),
+    ownCourse: access => access.isAdmin || access.isOwner,
+    buyCourse: access => listedCourse(access.course) && !access.isOwner,
+    readInvoice: (user, purchase) => isAdmin(user) || user.id === purchase.userId || user.id === purchase.instructorId,
+    readBroadcasts: access => isStaff(access) || (isPublished(access.course) && access.enrolled),
+    postBroadcast: access => can.manageContent(access) || (access.enrolled && isPublished(access.course) && access.course.allowStudentBroadcasts),
+    editBroadcast: (access, own) => can.manageContent(access) || (own && can.postBroadcast(access)),
+    useTutor: (access, blocked) => !blocked && isPublished(access.course) && access.course.allowStudentAI && access.enrolled
 };
 
 // Only the owner and admins may hand out full access or the right to manage teachers, so a teacher cannot promote themselves.
@@ -50,6 +63,7 @@ function visibleCurriculum(access, sections) {
 }
 
 const isPublished = course => course.status === 'Published' && !course.isAdminBlocked;
+const listedCourse = course => Boolean(course?.isMarketplace) && isPublished(course);
 const canReadCourse = (access, course) => isStaff(access) || isPublished(course);
 const quizVisibleToLearners = (course, quiz) => isPublished(course) && quiz.isActive && quiz.sectionVisible;
 
@@ -68,6 +82,6 @@ function lectureDenial(access, lecture, section) {
 }
 
 module.exports = {
-    roles, isAdmin, isInstructor, permissionNames, allPermissions, noPermissions,
-    permissionsOf, can, canGrantSensitivePermissions, visibleCurriculum, canReadCourse, lectureDenial, resourceUploaderRole, quizVisibleToLearners
+    roles, isStudent, isAdmin, isInstructor, permissionNames, allPermissions, noPermissions,
+    permissionsOf, can, canGrantSensitivePermissions, visibleCurriculum, canReadCourse, lectureDenial, resourceUploaderRole, quizVisibleToLearners, listedCourse
 };

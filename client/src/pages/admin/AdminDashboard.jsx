@@ -7,7 +7,6 @@ import {
     FaArrowRight, FaCheckCircle, FaSearch,
     FaBan, FaCheck, FaUnlock, FaExclamationTriangle, FaTimes, FaEdit,
     FaChevronDown, FaChevronUp, FaShieldAlt, FaChevronLeft, FaChevronRight,
-    FaUserSecret, FaSignInAlt
 } from 'react-icons/fa';
 import AuthContext from '../../context/AuthContext';
 import api from '../../api/axios';
@@ -16,7 +15,7 @@ import { showSuccess, showError } from '../../utils/toast';
 /* ─────────────────────────────────────────────────────────────────────────────
    Shared helpers
 ───────────────────────────────────────────────────────────────────────────── */
-const formatCurrency = (amount) => `₹${(amount || 0).toLocaleString('en-IN')}`;
+const formatCurrency = (amount, currency = 'INR') => new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(amount || 0);
 
 const Avatar = ({ name, color = 'indigo', size = 9, blocked = false }) => {
     const palette = {
@@ -736,145 +735,6 @@ const UsersTab = () => {
 };
 
 /* ─────────────────────────────────────────────────────────────────────────────
-   Impersonate tab
-───────────────────────────────────────────────────────────────────────────── */
-const ImpersonateTab = () => {
-    const [email, setEmail] = useState('');
-    const [loading, setLoading] = useState(false);
-    const [foundUser, setFoundUser] = useState(null);
-    const { logout } = useContext(AuthContext);
-    const navigate = useNavigate();
-
-    const handleSearch = async (e) => {
-        e.preventDefault();
-        if (!email.trim()) return;
-
-        setLoading(true);
-        setFoundUser(null);
-        try {
-            const res = await api.get('/admin/users', { params: { search: email.trim(), page: 1, limit: 5 } });
-            const users = res.data.users || res.data;
-            const match = users.find(u => u.email.toLowerCase() === email.trim().toLowerCase());
-            if (match) {
-                setFoundUser(match);
-            } else if (users.length > 0) {
-                setFoundUser(null);
-                showError('No exact email match. Check spelling.');
-            } else {
-                showError('No user found with that email');
-            }
-        } catch {
-            showError('Failed to search user');
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const handleImpersonate = async () => {
-        if (!foundUser) return;
-        setLoading(true);
-        try {
-            const res = await api.post('/admin/impersonate', { email: foundUser.email });
-            // Store the current admin token so we can return later
-            const currentToken = localStorage.getItem('token');
-            const currentCache = localStorage.getItem('userCache');
-            localStorage.setItem('adminToken', currentToken);
-            localStorage.setItem('adminUserCache', currentCache);
-
-            // Switch to the impersonated user
-            localStorage.setItem('token', res.data.token);
-            localStorage.setItem('userCache', JSON.stringify({ user: res.data, timestamp: Date.now() }));
-            localStorage.setItem('isImpersonating', 'true');
-
-            showSuccess(`Now logged in as ${res.data.name}`);
-            window.location.href = '/';
-        } catch (error) {
-            showError(error, 'Impersonation failed');
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    return (
-        <div className="space-y-6">
-            <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 p-6">
-                <div className="flex items-center gap-3 mb-6">
-                    <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
-                        <FaUserSecret className="text-amber-600 dark:text-amber-400" />
-                    </div>
-                    <div>
-                        <h3 className="text-lg font-medium text-zinc-900 dark:text-white">Login as User</h3>
-                        <p className="text-sm text-zinc-500 dark:text-zinc-400">Enter a user's email to access their account</p>
-                    </div>
-                </div>
-
-                <form onSubmit={handleSearch} className="flex gap-3 mb-6">
-                    <div className="flex-1 relative">
-                        <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 text-sm" />
-                        <input
-                            type="email"
-                            value={email}
-                            onChange={e => setEmail(e.target.value)}
-                            placeholder="Enter user email address"
-                            className="w-full pl-10 pr-4 py-2.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-xl text-sm text-zinc-900 dark:text-white placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
-                            required
-                        />
-                    </div>
-                    <button
-                        type="submit"
-                        disabled={loading || !email.trim()}
-                        className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                        {loading ? 'Searching…' : 'Find user'}
-                    </button>
-                </form>
-
-                {foundUser && (
-                    <div className="bg-zinc-50 dark:bg-zinc-900/50 rounded-xl border border-zinc-200 dark:border-zinc-700 p-5">
-                        <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-4">
-                                <Avatar name={foundUser.name} color={foundUser.isBlocked ? 'red' : 'indigo'} size={12} blocked={foundUser.isBlocked} />
-                                <div>
-                                    <p className="font-medium text-zinc-900 dark:text-white text-base">{foundUser.name}</p>
-                                    <p className="text-sm text-zinc-500 dark:text-zinc-400">{foundUser.email}</p>
-                                    <div className="flex items-center gap-2 mt-1.5">
-                                        <Badge variant={foundUser.role === 'instructor' ? 'instructor' : foundUser.role === 'admin' ? 'active' : 'student'}>
-                                            {foundUser.role}
-                                        </Badge>
-                                        {foundUser.isBlocked && <Badge variant="blocked">Blocked</Badge>}
-                                        {foundUser.warnings?.length > 0 && (
-                                            <Badge variant="warned">{foundUser.warnings.length} warning{foundUser.warnings.length > 1 ? 's' : ''}</Badge>
-                                        )}
-                                    </div>
-                                </div>
-                            </div>
-                            <button
-                                onClick={handleImpersonate}
-                                disabled={loading}
-                                className="flex items-center gap-2 px-5 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-sm font-medium transition disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
-                            >
-                                <FaSignInAlt />
-                                {loading ? 'Switching…' : 'Login as this user'}
-                            </button>
-                        </div>
-                    </div>
-                )}
-
-                <div className="mt-6 p-4 bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-800/30 rounded-xl">
-                    <div className="flex items-start gap-3">
-                        <FaExclamationTriangle className="text-amber-500 mt-0.5 shrink-0" />
-                        <div className="text-sm text-amber-800 dark:text-amber-300">
-                            <p className="font-medium mb-1">How to return to admin</p>
-                            <p className="text-amber-700 dark:text-amber-400">After impersonating, a banner will appear at the top of the page. Click "Return to Admin" to switch back to your admin account.</p>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-    );
-};
-
-/* ─────────────────────────────────────────────────────────────────────────────
    Main AdminDashboard
 ───────────────────────────────────────────────────────────────────────────── */
 const INSTRUCTORS_PER_PAGE = 12;
@@ -890,8 +750,9 @@ const AdminDashboard = () => {
     // Payout modal
     const [showPayoutModal, setShowPayoutModal] = useState(false);
     const [selectedInstructor, setSelectedInstructor] = useState(null);
-    const [payoutForm, setPayoutForm] = useState({ amount: '', method: 'bank_transfer', transactionId: '', note: '' });
+    const [payoutForm, setPayoutForm] = useState({ amount: '', currency: 'INR', method: 'bank_transfer', transactionId: '', note: '' });
     const [payoutLoading, setPayoutLoading] = useState(false);
+    const payoutBalance = selectedInstructor?.balances.find(row => row.currency === payoutForm.currency)?.pendingAmount ?? 0;
 
     useEffect(() => { fetchData(); }, []);
     useEffect(() => { setInstructorPage(1); }, [instructorSearch]);
@@ -911,20 +772,32 @@ const AdminDashboard = () => {
         }
     };
 
-    const openPayoutModal = (instructor) => {
-        setSelectedInstructor(instructor);
-        setPayoutForm({ amount: '', method: instructor.preferredMethod || 'bank_transfer', transactionId: '', note: '' });
-        setShowPayoutModal(true);
+    const openPayoutModal = async (instructor) => {
+        try {
+            const { data } = await api.get(`/admin/instructors/${instructor._id}`);
+            const balances = data.balances.filter(row => row.pendingAmount > 0);
+            if (!balances.length) {
+                showError('This instructor has no pending balance');
+                return;
+            }
+            setSelectedInstructor({ ...instructor, balances });
+            setPayoutForm({ amount: '', currency: balances[0].currency, method: instructor.preferredMethod || 'bank_transfer', transactionId: '', note: '' });
+            setShowPayoutModal(true);
+        } catch (error) {
+            showError(error, 'Could not load the payout balance');
+        }
     };
 
     const handlePayout = async (e) => {
         e.preventDefault();
         if (!payoutForm.amount || Number(payoutForm.amount) <= 0) { showError('Enter a valid amount'); return; }
+        if (!payoutForm.transactionId.trim()) { showError('Enter the transaction reference'); return; }
         setPayoutLoading(true);
         try {
             await api.post('/admin/payouts', {
                 instructorId: selectedInstructor._id,
                 amount: Number(payoutForm.amount),
+                currency: payoutForm.currency,
                 method: payoutForm.method,
                 transactionId: payoutForm.transactionId,
                 note: payoutForm.note
@@ -959,7 +832,6 @@ const AdminDashboard = () => {
         { id: 'instructors', label: 'Instructors', icon: FaChalkboardTeacher },
         { id: 'payouts', label: 'Payouts', icon: FaMoneyCheckAlt },
         { id: 'users', label: 'Users', icon: FaShieldAlt },
-        { id: 'impersonate', label: 'Login as', icon: FaUserSecret },
     ];
 
     return (
@@ -1143,7 +1015,7 @@ const AdminDashboard = () => {
                                                     }
                                                 </td>
                                                 <td className="px-5 py-4 text-right">
-                                                    {inst.pendingAmount > 0 && (
+                                                    {inst.totalSales > 0 && (
                                                         <button
                                                             onClick={() => openPayoutModal(inst)}
                                                             className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-lg transition-colors shadow-sm"
@@ -1176,8 +1048,6 @@ const AdminDashboard = () => {
                 {/* ── USERS TAB ────────────────────────────────────────────── */}
                 {activeTab === 'users' && <UsersTab />}
 
-                {/* ── IMPERSONATE TAB ─────────────────────────────────────── */}
-                {activeTab === 'impersonate' && <ImpersonateTab />}
 
             </div>{/* end tab content */}
 
@@ -1192,7 +1062,7 @@ const AdminDashboard = () => {
                             <div className="flex-1">
                                 <h3 className="font-medium text-zinc-900 dark:text-white">Record payout</h3>
                                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                                    {selectedInstructor.name} &middot; Pending: <span className="font-medium text-amber-500">{formatCurrency(selectedInstructor.pendingAmount)}</span>
+                                    {selectedInstructor.name} &middot; Pending: <span className="font-medium text-amber-500">{formatCurrency(payoutBalance, payoutForm.currency)}</span>
                                 </p>
                             </div>
                             <button onClick={() => setShowPayoutModal(false)} className="p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-700 text-zinc-400 hover:text-zinc-600 transition-colors">
@@ -1200,13 +1070,23 @@ const AdminDashboard = () => {
                             </button>
                         </div>
                         <form onSubmit={handlePayout} className="p-5 space-y-4">
+                            <label className="block text-sm font-medium">
+                                Currency
+                                <select value={payoutForm.currency}
+                                    onChange={event => setPayoutForm({ ...payoutForm, currency: event.target.value, amount: '' })}
+                                    className="ml-2 rounded border border-zinc-200 bg-transparent px-2 py-1 dark:border-zinc-700">
+                                    {selectedInstructor.balances.map(row => <option key={row.currency}>{row.currency}</option>)}
+                                </select>
+                            </label>
                             <div>
-                                <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">Amount (₹)</label>
+                                <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">Amount ({payoutForm.currency})</label>
                                 <input
                                     type="number"
                                     value={payoutForm.amount}
                                     onChange={e => setPayoutForm({ ...payoutForm, amount: e.target.value })}
-                                    max={selectedInstructor.pendingAmount}
+                                    max={payoutBalance}
+                                    min={0.01}
+                                    step={0.01}
                                     className="w-full px-3 py-2.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                                     placeholder="Enter amount"
                                     required
@@ -1231,7 +1111,8 @@ const AdminDashboard = () => {
                                     value={payoutForm.transactionId}
                                     onChange={e => setPayoutForm({ ...payoutForm, transactionId: e.target.value })}
                                     className="w-full px-3 py-2.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg text-sm text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                                    placeholder="Optional reference ID"
+                                    placeholder="Transfer reference"
+                                    required
                                 />
                             </div>
                             <div>

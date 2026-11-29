@@ -11,7 +11,7 @@ How a domain moves from Mongoose to PostgreSQL in this codebase. Steps 1 to 3a f
 5. **Put authorization in `server/auth/policy.js`** as pure functions, with unit tests in `server/test/policy.test.js`. Controllers and middleware ask the policy; they never compare roles themselves.
 6. **Write the controller** as a factory `createXController({ getDb = getPool })` returning handlers. Routes are a factory too (`createXRouter({ getDb, limiters })`) so tests can pass a throwaway database and no-op rate limiters.
 7. **Wire the routes**, then delete the ported handlers (and their exports) from the old controller so there is one implementation.
-8. **Write integration tests** (see below), run that file, then the full suite.
+8. **Write integration tests** (see below). Verify the full suite after implementation. When a failure is isolated, rerun the affected case after fixing it.
 9. **Update `docs/handoff.md`**, then give the user the commit commands.
 
 ## Conventions
@@ -49,4 +49,4 @@ Every domain so far had at least one of these:
 - A failed request's `req.params` is not available to a global `finish` handler reliably; derive ids from the URL.
 - `node --test test/` fails on a folder; pass the glob `'test/**/*.test.js'` (the runner script does).
 - Neon closes idle connections; the test helper connects only when it needs to.
-- The old Mongoose controllers cannot run until step 7 (they need MongoDB). Prove each port with tests against PostgreSQL, not by starting the server.
+- Mount `createApp` from `server/index.js` to test the complete API against a scratch PostgreSQL database. Use provider fixtures for payment traffic.

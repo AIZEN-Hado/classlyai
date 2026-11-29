@@ -5,7 +5,7 @@ const FloatingAIChatButton = () => {
     const location = useLocation();
 
     // Hide on AI chat and AI settings pages (already there)
-    if (location.pathname === '/ai-chat' || location.pathname === '/ai-settings') return null;
+    if (location.pathname === '/ai-chat') return null;
 
     return (
         <Link

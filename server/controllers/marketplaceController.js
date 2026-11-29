@@ -1,208 +1,45 @@
 const asyncHandler = require('express-async-handler');
-const Course = require('../models/Course');
-const User = require('../models/User');
-const Review = require('../models/Review');
+const catalog = require('../data/marketplace');
+const courses = require('../data/courses');
+const reviews = require('../data/reviews');
+const policy = require('../auth/policy');
+const { getPool } = require('../data/pool');
+const { fail, text, number, pageParams } = require('../middleware/http');
 
-// @desc    Get all marketplace courses
-// @route   GET /api/marketplace
-// @access  Public
-const getMarketplaceCourses = asyncHandler(async (req, res) => {
-    const {
-        category,
-        level,
-        minPrice,
-        maxPrice,
-        minRating,
-        sortBy = 'newest',
-        page = 1,
-        limit = 12
-    } = req.query;
-
-    // Build filter query
-    const filter = {
-        isMarketplace: true,
-        status: 'Published',
-        isAdminBlocked: { $ne: true }
-    };
-
-    if (category) filter.category = category;
-    if (level) filter.level = level;
-    if (minPrice || maxPrice) {
-        filter.price = {};
-        if (minPrice) filter.price.$gte = Number(minPrice);
-        if (maxPrice) filter.price.$lte = Number(maxPrice);
-    }
-    if (minRating) filter['rating.average'] = { $gte: Number(minRating) };
-
-    // Sort options
-    let sort = {};
-    switch (sortBy) {
-        case 'newest':
-            sort = { createdAt: -1 };
-            break;
-        case 'popular':
-            sort = { enrollmentCount: -1 };
-            break;
-        case 'rating':
-            sort = { 'rating.average': -1 };
-            break;
-        case 'price-low':
-            sort = { price: 1 };
-            break;
-        case 'price-high':
-            sort = { price: -1 };
-            break;
-        default:
-            sort = { createdAt: -1 };
-    }
-
-    const skip = (Number(page) - 1) * Number(limit);
-
-    const courses = await Course.find(filter)
-        .populate('user', 'name profileImage')
-        .select('title description thumbnail price originalPrice currency category level rating enrollmentCount user createdAt tags')
-        .sort(sort)
-        .skip(skip)
-        .limit(Number(limit));
-
-    const total = await Course.countDocuments(filter);
-
-    res.status(200).json({
-        courses,
-        pagination: {
-            page: Number(page),
-            limit: Number(limit),
-            total,
-            pages: Math.ceil(total / Number(limit))
-        }
+function createMarketplaceController({ getDb = getPool } = {}) {
+    const browse = required => asyncHandler(async (req, res) => {
+        const query = req.query;
+        const read = (field, max) => query[field] === undefined ? null : number(res, query[field], field, 0, max);
+        const minPrice = read('minPrice', 10_000_000);
+        const maxPrice = read('maxPrice', 10_000_000);
+        if (minPrice !== null && maxPrice !== null && minPrice > maxPrice) fail(res, 400, 'Invalid price range');
+        res.json(await catalog.list(getDb(), {
+            ...pageParams(req, res, 12), category: text(res, query.category, 'category', 100) || null,
+            level: text(res, query.level, 'level', 30) || null, minPrice, maxPrice, minRating: read('minRating', 5),
+            keyword: text(res, query.q, 'search query', 200, { required }), sortBy: text(res, query.sortBy, 'sort', 30)
+        }));
     });
-});
-
-// @desc    Get single marketplace course (public landing page)
-// @route   GET /api/marketplace/:id
-// @access  Public
-const getMarketplaceCourse = asyncHandler(async (req, res) => {
-    const course = await Course.findOne({
-        _id: req.params.id,
-        isMarketplace: true,
-        isAdminBlocked: { $ne: true }
-    })
-        .populate('user', 'name bio profileImage')
-        .populate({
-            path: 'sections.lectures',
-            model: 'Lecture',
-            select: 'title number description isPublic isPreview'
-        });
-
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    // Get reviews for this course
-    const reviews = await Review.find({ course: course._id })
-        .populate('user', 'name profileImage')
-        .sort({ createdAt: -1 })
-        .limit(10);
-
-    // Count total lectures
-    let totalLectures = 0;
-    course.sections.forEach(section => {
-        totalLectures += section.lectures.length;
-    });
-
-    // Prepare response - hide non-public lecture details
-    const courseData = course.toObject();
-
-    // Filter out hidden sections
-    courseData.sections = courseData.sections
-        .filter(section => section.isPublic)
-        .map(section => ({
-            ...section,
-            lectures: section.lectures.map(lecture => ({
-                _id: lecture._id,
-                title: lecture.title,
-                number: lecture.number,
-                isPublic: lecture.isPublic,
-                isPreview: lecture.isPreview,
-                // Only include description if public or preview
-                ...(lecture.isPublic || lecture.isPreview ? { description: lecture.description } : {})
+    const getMarketplaceCourse = asyncHandler(async (req, res) => {
+        const db = getDb();
+        const [course, instructor] = await Promise.all([courses.structure(db, req.params.id), catalog.instructor(db, req.params.id)]);
+        if (!instructor || !policy.listedCourse(course)) fail(res, 404, 'Course not found');
+        const list = await reviews.list(db, course._id);
+        const sections = course.sections.filter(section => section.isPublic).map(section => ({
+            _id: section._id, title: section.title, isPublic: true,
+            lectures: section.lectures.filter(lecture => lecture.isPublic).map(lecture => ({
+                _id: lecture._id, title: lecture.title, number: lecture.number, isPublic: true,
+                isPreview: lecture.isPreview, description: lecture.isPreview ? lecture.description : undefined
             }))
         }));
-
-    res.status(200).json({
-        course: courseData,
-        reviews,
-        totalLectures,
-        instructor: course.user
+        const { _id, title, description, thumbnail, previewVideo, price, originalPrice, currency,
+            category, level, requirements, whatYouWillLearn, language, totalDuration, tags, rating, enrollmentCount, updatedAt } = course;
+        const totalLectures = sections.reduce((sum, section) => sum + section.lectures.length, 0);
+        res.json({ course: { _id, title, description, thumbnail, previewVideo, price, originalPrice, currency,
+            category, level, requirements, whatYouWillLearn, language, totalDuration, tags, rating, enrollmentCount,
+            sections, updatedAt, user: instructor }, reviews: list.reviews, totalLectures, instructor });
     });
-});
+    const getCategories = asyncHandler(async (_req, res) => res.json(await catalog.categories(getDb())));
+    return { getMarketplaceCourses: browse(false), searchMarketplace: browse(true), getMarketplaceCourse, getCategories };
+}
 
-// @desc    Search marketplace courses
-// @route   GET /api/marketplace/search
-// @access  Public
-const searchMarketplace = asyncHandler(async (req, res) => {
-    const { q, page = 1, limit = 12 } = req.query;
-
-    if (!q || q.trim().length === 0) {
-        res.status(400);
-        throw new Error('Search query is required');
-    }
-
-    const searchRegex = new RegExp(q.trim(), 'i');
-
-    const filter = {
-        isMarketplace: true,
-        status: 'Published',
-        isAdminBlocked: { $ne: true },
-        $or: [
-            { title: searchRegex },
-            { description: searchRegex },
-            { category: searchRegex },
-            { tags: searchRegex }
-        ]
-    };
-
-    const skip = (Number(page) - 1) * Number(limit);
-
-    const courses = await Course.find(filter)
-        .populate('user', 'name profileImage')
-        .select('title description thumbnail price originalPrice currency category level rating enrollmentCount user createdAt tags')
-        .sort({ 'rating.average': -1, enrollmentCount: -1 })
-        .skip(skip)
-        .limit(Number(limit));
-
-    const total = await Course.countDocuments(filter);
-
-    res.status(200).json({
-        courses,
-        pagination: {
-            page: Number(page),
-            limit: Number(limit),
-            total,
-            pages: Math.ceil(total / Number(limit))
-        },
-        query: q
-    });
-});
-
-// @desc    Get all categories
-// @route   GET /api/marketplace/categories
-// @access  Public
-const getCategories = asyncHandler(async (req, res) => {
-    const categories = await Course.distinct('category', {
-        isMarketplace: true,
-        status: 'Published',
-        isAdminBlocked: { $ne: true },
-        category: { $ne: '' }
-    });
-
-    res.status(200).json(categories);
-});
-
-module.exports = {
-    getMarketplaceCourses,
-    getMarketplaceCourse,
-    searchMarketplace,
-    getCategories
-};
+module.exports = { createMarketplaceController };

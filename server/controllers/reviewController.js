@@ -1,236 +1,132 @@
 const asyncHandler = require('express-async-handler');
-const Review = require('../models/Review');
-const Course = require('../models/Course');
-const Purchase = require('../models/Purchase');
+const policy = require('../auth/policy');
+const { isId, loadAccess } = require('../data/access');
+const reviews = require('../data/reviews');
+const { getPool } = require('../data/pool');
 
-// @desc    Create a review
-// @route   POST /api/reviews
-// @access  Private
-const createReview = asyncHandler(async (req, res) => {
-    const { courseId, rating, comment } = req.body;
+function fail(res, status, message) {
+    res.status(status);
+    throw new Error(message);
+}
 
-    if (!courseId || !rating) {
-        res.status(400);
-        throw new Error('Please provide course ID and rating');
+function readFields(res, { rating, comment }, creating = false) {
+    if ((creating || rating !== undefined) && (!Number.isInteger(rating) || rating < 1 || rating > 5)) {
+        fail(res, 400, 'Rating must be a whole number between 1 and 5');
+    }
+    if (comment !== undefined && (typeof comment !== 'string' || comment.includes('\0') || comment.trim().length > 5000)) {
+        fail(res, 400, 'Comment must be text of up to 5000 characters');
+    }
+    if (!creating && rating === undefined && comment === undefined) fail(res, 400, 'Provide a rating or comment');
+    return { rating, comment: comment?.trim() ?? (creating ? '' : undefined) };
+}
+
+function pageNumber(res, value, label, fallback, max) {
+    if (value === undefined) return fallback;
+    if (typeof value !== 'string' || !/^\d+$/.test(value) || Number(value) < 1 || Number(value) > max) {
+        fail(res, 400, `${label} must be an integer between 1 and ${max}`);
+    }
+    return Number(value);
+}
+
+function createReviewController({ getDb = getPool } = {}) {
+    async function accessFor(req, res, courseId) {
+        const access = await loadAccess(getDb(), req.user, courseId);
+        if (!access) fail(res, 404, 'Course not found');
+        return access;
     }
 
-    if (rating < 1 || rating > 5) {
-        res.status(400);
-        throw new Error('Rating must be between 1 and 5');
+    async function findReview(res, id) {
+        const review = await reviews.find(getDb(), id);
+        if (!review) fail(res, 404, 'Review not found');
+        return review;
     }
 
-    // Check if course exists
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
+    function audit(res, courseId, action) {
+        res.locals.activity = { course: courseId, action, details: action, data: null };
     }
 
-    // Check if user is the course owner (can't review own course)
-    if (course.user.toString() === req.user.id) {
-        res.status(400);
-        throw new Error('You cannot review your own course');
+    async function denyReviewChange(req, res, courseId, action) {
+        const access = await accessFor(req, res, courseId);
+        if (!policy.can.readReviews(access)) fail(res, 404, 'Review not found');
+        fail(res, 403, `Not authorized to ${action} this review`);
     }
 
-    // Check if user has purchased the course (marketplace courses only)
-    if (course.isMarketplace) {
-        const purchase = await Purchase.findOne({
-            user: req.user.id,
-            course: courseId,
-            status: 'completed'
-        });
+    const createReview = asyncHandler(async (req, res) => {
+        const body = req.body ?? {};
+        if (!isId(body.courseId)) fail(res, 400, 'A valid course ID is required');
+        const fields = readFields(res, body, true);
+        const access = await accessFor(req, res, body.courseId);
+        if (!policy.canReadCourse(access, access.course)) fail(res, 404, 'Course not found');
+        const { id, isMarketplace } = access.course;
+        const bought = isMarketplace && await reviews.purchased(getDb(), id, req.user.id);
+        if (!policy.can.createReview(access, bought)) fail(res, 403, 'Only eligible learners can review this course');
 
-        if (!purchase) {
-            res.status(403);
-            throw new Error('You must purchase the course before leaving a review');
+        let review;
+        try {
+            review = await reviews.create(getDb(), id, req.user.id, fields);
+        } catch (error) {
+            if (error.code === '23503') fail(res, 404, 'Course not found');
+            throw error;
         }
-    }
-
-    // Check if user already reviewed this course
-    const existingReview = await Review.findOne({
-        user: req.user.id,
-        course: courseId
+        if (!review) fail(res, 409, 'You have already reviewed this course');
+        audit(res, review.course, 'Review Created');
+        res.status(201).json(review);
     });
 
-    if (existingReview) {
-        res.status(400);
-        throw new Error('You have already reviewed this course');
-    }
-
-    const review = await Review.create({
-        user: req.user.id,
-        course: courseId,
-        rating,
-        comment: comment || ''
+    const getCourseReviews = asyncHandler(async (req, res) => {
+        const access = await accessFor(req, res, req.params.courseId);
+        if (!policy.can.readReviews(access)) fail(res, 404, 'Course not found');
+        const { sortBy = 'newest' } = req.query;
+        if (!reviews.isReviewSort(sortBy)) fail(res, 400, 'Invalid review sort');
+        const page = pageNumber(res, req.query.page, 'Page', 1, 2_147_483_647);
+        const limit = pageNumber(res, req.query.limit, 'Limit', 10, 100);
+        res.json(await reviews.list(getDb(), access.course.id, { page, limit, sortBy }));
     });
 
-    // Populate user info
-    await review.populate('user', 'name profileImage');
-
-    res.status(201).json(review);
-});
-
-// @desc    Get all reviews for a course
-// @route   GET /api/reviews/course/:courseId
-// @access  Public
-const getCourseReviews = asyncHandler(async (req, res) => {
-    const { courseId } = req.params;
-    const { page = 1, limit = 10, sortBy = 'newest' } = req.query;
-
-    const course = await Course.findById(courseId);
-    if (!course) {
-        res.status(404);
-        throw new Error('Course not found');
-    }
-
-    let sort = {};
-    switch (sortBy) {
-        case 'newest':
-            sort = { createdAt: -1 };
-            break;
-        case 'oldest':
-            sort = { createdAt: 1 };
-            break;
-        case 'highest':
-            sort = { rating: -1 };
-            break;
-        case 'lowest':
-            sort = { rating: 1 };
-            break;
-        case 'helpful':
-            sort = { helpful: -1 };
-            break;
-        default:
-            sort = { createdAt: -1 };
-    }
-
-    const skip = (Number(page) - 1) * Number(limit);
-
-    const reviews = await Review.find({ course: courseId })
-        .populate('user', 'name profileImage')
-        .sort(sort)
-        .skip(skip)
-        .limit(Number(limit));
-
-    const total = await Review.countDocuments({ course: courseId });
-
-    // Rating distribution
-    const ratingDistribution = await Review.aggregate([
-        { $match: { course: course._id } },
-        {
-            $group: {
-                _id: '$rating',
-                count: { $sum: 1 }
-            }
-        },
-        { $sort: { _id: -1 } }
-    ]);
-
-    res.status(200).json({
-        reviews,
-        pagination: {
-            page: Number(page),
-            limit: Number(limit),
-            total,
-            pages: Math.ceil(total / Number(limit))
-        },
-        ratingDistribution
+    const updateReview = asyncHandler(async (req, res) => {
+        const current = await findReview(res, req.params.id);
+        if (!policy.can.editReview(req.user, current.authorId)) await denyReviewChange(req, res, current.courseId, 'update');
+        const fields = readFields(res, req.body ?? {});
+        const review = await reviews.update(getDb(), req.params.id, fields);
+        if (!review) fail(res, 404, 'Review not found');
+        audit(res, review.course, 'Review Updated');
+        res.json(review);
     });
-});
 
-// @desc    Update a review
-// @route   PUT /api/reviews/:id
-// @access  Private (Owner)
-const updateReview = asyncHandler(async (req, res) => {
-    const review = await Review.findById(req.params.id);
+    const deleteReview = asyncHandler(async (req, res) => {
+        const { authorId, courseId } = await findReview(res, req.params.id);
+        if (!policy.can.deleteReview(req.user, authorId)) await denyReviewChange(req, res, courseId, 'delete');
+        const deleted = await reviews.remove(getDb(), req.params.id);
+        if (!deleted) fail(res, 404, 'Review not found');
+        audit(res, courseId, 'Review Deleted');
+        res.json(deleted);
+    });
 
-    if (!review) {
-        res.status(404);
-        throw new Error('Review not found');
-    }
-
-    if (review.user.toString() !== req.user.id) {
-        res.status(403);
-        throw new Error('Not authorized to update this review');
-    }
-
-    const { rating, comment } = req.body;
-
-    if (rating !== undefined) {
-        if (rating < 1 || rating > 5) {
-            res.status(400);
-            throw new Error('Rating must be between 1 and 5');
+    const markHelpful = asyncHandler(async (req, res) => {
+        const { courseId } = await findReview(res, req.params.id);
+        const access = await accessFor(req, res, courseId);
+        if (!policy.can.readReviews(access)) fail(res, 404, 'Review not found');
+        let vote;
+        try {
+            vote = await reviews.vote(getDb(), req.params.id, req.user.id);
+        } catch (error) {
+            if (error.code === '23503') fail(res, 404, 'Review not found');
+            throw error;
         }
-        review.rating = rating;
-    }
-
-    if (comment !== undefined) {
-        review.comment = comment;
-    }
-
-    await review.save();
-    await review.populate('user', 'name profileImage');
-
-    res.status(200).json(review);
-});
-
-// @desc    Delete a review
-// @route   DELETE /api/reviews/:id
-// @access  Private (Owner or Admin)
-const deleteReview = asyncHandler(async (req, res) => {
-    const review = await Review.findById(req.params.id);
-
-    if (!review) {
-        res.status(404);
-        throw new Error('Review not found');
-    }
-
-    if (review.user.toString() !== req.user.id && req.user.role !== 'admin') {
-        res.status(403);
-        throw new Error('Not authorized to delete this review');
-    }
-
-    const courseId = review.course;
-    await review.deleteOne();
-
-    res.status(200).json({ id: req.params.id });
-});
-
-// @desc    Mark review as helpful
-// @route   POST /api/reviews/:id/helpful
-// @access  Private
-const markHelpful = asyncHandler(async (req, res) => {
-    const review = await Review.findByIdAndUpdate(
-        req.params.id,
-        { $inc: { helpful: 1 } },
-        { new: true }
-    );
-
-    if (!review) {
-        res.status(404);
-        throw new Error('Review not found');
-    }
-
-    res.status(200).json({ helpful: review.helpful });
-});
-
-// @desc    Get user's review for a course
-// @route   GET /api/reviews/my/:courseId
-// @access  Private
-const getMyReview = asyncHandler(async (req, res) => {
-    const review = await Review.findOne({
-        user: req.user.id,
-        course: req.params.courseId
+        if (!vote) fail(res, 404, 'Review not found');
+        if (vote.added) audit(res, courseId, 'Review Marked Helpful');
+        else res.locals.activity = { skip: true };
+        res.json({ helpful: vote.helpful });
     });
 
-    res.status(200).json(review);
-});
+    const getMyReview = asyncHandler(async (req, res) => {
+        const access = await accessFor(req, res, req.params.courseId);
+        const review = await reviews.mine(getDb(), access.course.id, req.user.id);
+        if (!review && !policy.canReadCourse(access, access.course)) fail(res, 404, 'Course not found');
+        res.json(review);
+    });
 
-module.exports = {
-    createReview,
-    getCourseReviews,
-    updateReview,
-    deleteReview,
-    markHelpful,
-    getMyReview
-};
+    return { createReview, getCourseReviews, updateReview, deleteReview, markHelpful, getMyReview };
+}
+
+module.exports = { createReviewController };

@@ -1,38 +1,23 @@
-const express = require('express');
-const router = express.Router();
-const {
-    createBroadcast,
-    getCourseBroadcasts,
-    getActiveBroadcasts,
-    updateBroadcast,
-    deleteBroadcast,
-    checkBroadcastPermission,
-    toggleStudentBroadcasts,
-    markBroadcastsAsRead,
-    getUnreadCount
-} = require('../controllers/broadcastController');
-const { protect } = require('../middleware/authMiddleware');
-const { verifyCourseOwnership, verifyBroadcastPermission, verifyBroadcastOwnership } = require('../middleware/ownershipMiddleware');
+const { routerWithIds } = require('../middleware/http');
+const { getPool } = require('../data/pool');
+const { createAuthMiddleware } = require('../middleware/authMiddleware');
+const { createBroadcastController } = require('../controllers/broadcastController');
 
-// Student route - get active broadcasts for enrolled course
-router.get('/course/:courseId/active', protect, getActiveBroadcasts);
-
-// Check if user can broadcast
-router.get('/course/:courseId/can-broadcast', protect, checkBroadcastPermission);
-
-// Unread count and mark as read
-router.get('/course/:courseId/unread-count', protect, getUnreadCount);
-router.post('/course/:courseId/mark-read', protect, markBroadcastsAsRead);
-
-// Toggle student broadcast permission (admin or course owner only)
-router.put('/course/:courseId/settings', protect, verifyCourseOwnership, toggleStudentBroadcasts);
-
-// Broadcaster routes (admin, owner, or students if allowed)
-router.post('/course/:courseId', protect, verifyBroadcastPermission, createBroadcast);
-router.get('/course/:courseId', protect, verifyBroadcastPermission, getCourseBroadcasts);
-
-// Broadcast owner routes (admin, course owner, or broadcast creator)
-router.put('/:id', protect, verifyBroadcastOwnership, updateBroadcast);
-router.delete('/:id', protect, verifyBroadcastOwnership, deleteBroadcast);
-
-module.exports = router;
+function createBroadcastRouter({ getDb = getPool } = {}) {
+    const router = routerWithIds('id', 'courseId');
+    const { protect } = createAuthMiddleware(getDb);
+    const controller = createBroadcastController({ getDb });
+    router.use(protect);
+    router.get('/course/:courseId/active', controller.getActiveBroadcasts);
+    router.get('/course/:courseId/can-broadcast', controller.checkBroadcastPermission);
+    router.get('/course/:courseId/unread-count', controller.getUnreadCount);
+    router.post('/course/:courseId/mark-read', controller.markBroadcastsAsRead);
+    router.put('/course/:courseId/settings', controller.toggleStudentBroadcasts);
+    router.post('/course/:courseId', controller.createBroadcast);
+    router.get('/course/:courseId', controller.getCourseBroadcasts);
+    router.put('/:id', controller.updateBroadcast);
+    router.delete('/:id', controller.deleteBroadcast);
+    return router;
+}
+module.exports = createBroadcastRouter();
+module.exports.createBroadcastRouter = createBroadcastRouter;

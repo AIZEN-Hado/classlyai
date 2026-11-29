@@ -129,3 +129,26 @@ test('quiz content, taking and student results use separate permissions', () => 
     assert.equal(policy.can.readQuizAttempt(learner, false), false);
     assert.equal(policy.can.readQuizAttempt(learner, true), true);
 });
+
+test('reviews are public for open marketplace courses, with authoring and moderation checked separately', () => {
+    const marketplace = { status: 'Published', isMarketplace: true };
+    const privateCourse = { ...marketplace, isMarketplace: false };
+    const buyer = access({ course: marketplace });
+    const learner = access({ course: privateCourse, enrolled: true });
+    assert.equal(policy.can.readReviews(buyer), true);
+    assert.equal(policy.can.readReviews(access({ course: { ...marketplace, status: 'Draft' } })), false);
+    assert.equal(policy.can.readReviews(access({ course: { ...marketplace, isAdminBlocked: true } })), false);
+    assert.equal(policy.can.readReviews(access({ course: privateCourse })), false);
+    assert.equal(policy.can.readReviews(learner), true);
+    assert.equal(policy.can.createReview(buyer, true), true);
+    assert.equal(policy.can.createReview({ ...buyer, enrolled: true }, false), false);
+    assert.equal(policy.can.createReview(learner, false), true);
+    assert.equal(policy.can.createReview({ ...learner, isOwner: true }, false), false);
+    assert.equal(policy.can.createReview({ ...learner, teacher: teacher({}) }, false), false);
+    const author = { id: 'author', role: 'student' };
+    const admin = { id: 'admin', role: 'admin' };
+    assert.equal(policy.can.editReview(author, 'author'), true);
+    assert.equal(policy.can.editReview(admin, 'author'), false);
+    assert.equal(policy.can.deleteReview(admin, 'author'), true);
+    assert.equal(policy.can.deleteReview(author, 'other'), false);
+});

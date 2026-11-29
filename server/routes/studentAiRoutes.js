@@ -1,35 +1,19 @@
-const express = require('express');
-const router = express.Router();
-const multer = require('multer');
-const { protect } = require('../middleware/authMiddleware');
-const {
-    getConfig, saveConfig, deleteConfig, testConfig,
-    createConversation, getConversations, getConversation, renameConversation, deleteConversation, sendMessage,
-    getCourseAIStatus
-} = require('../controllers/studentAiController');
+const { routerWithIds } = require('../middleware/http');
+const { getPool } = require('../data/pool');
+const { createAuthMiddleware } = require('../middleware/authMiddleware');
+const { createStudentAiController } = require('../controllers/studentAiController');
 
-const upload = multer({
-    storage: multer.memoryStorage(),
-    limits: { fileSize: 10 * 1024 * 1024 },
-    fileFilter: (req, file, cb) => {
-        const allowed = ['application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-        cb(null, allowed.includes(file.mimetype));
-    }
-});
-
-router.use(protect);
-
-// Config
-router.route('/config').get(getConfig).post(saveConfig).delete(deleteConfig);
-router.post('/test', testConfig);
-
-// Course AI status
-router.get('/course/:courseId/ai-status', getCourseAIStatus);
-
-// Conversations
-router.route('/conversations').get(getConversations).post(createConversation);
-router.route('/conversations/:id').get(getConversation).delete(deleteConversation);
-router.put('/conversations/:id/title', renameConversation);
-router.post('/conversations/:id/messages', upload.single('file'), sendMessage);
-
-module.exports = router;
+function createStudentAiRouter({ getDb = getPool, answer } = {}) {
+    const router = routerWithIds('id', 'courseId');
+    const { protect } = createAuthMiddleware(getDb);
+    const tutor = createStudentAiController({ getDb, answer });
+    router.use(protect);
+    router.get('/course/:courseId/ai-status', tutor.getCourseAIStatus);
+    router.route('/conversations').get(tutor.getConversations).post(tutor.createConversation);
+    router.route('/conversations/:id').get(tutor.getConversation).delete(tutor.deleteConversation);
+    router.put('/conversations/:id/title', tutor.renameConversation);
+    router.post('/conversations/:id/messages', tutor.sendMessage);
+    return router;
+}
+module.exports = createStudentAiRouter();
+module.exports.createStudentAiRouter = createStudentAiRouter;
