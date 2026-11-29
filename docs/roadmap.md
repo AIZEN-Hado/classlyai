@@ -11,7 +11,7 @@ Original app restored to the root, the trained models moved to `ml/`, the separa
 - Design the schema from the original's 19 Mongoose models (users, courses and sections, lectures, progress, quizzes and attempts, resources, reviews, purchases, coupons, payouts, notifications, broadcasts, activity, AI configuration, co-teachers). Use constraints, foreign keys and numbered SQL migrations.
 - Put data access behind small modules so controllers stop depending on Mongoose. Keep the REST routes and response shapes stable so the React client keeps working.
 - Replace the JWT with revocable server-side sessions and one reusable authorization policy for roles and per-course permissions.
-- Adapt the migration runner (it still uses the earlier app's tracking-table name), then migrate each model with tests.
+- Migrate each model with tests (schema and runner done).
 - **Exit check.** A fresh database migrates; the same user flows work against PostgreSQL; two users with different memberships see different data; denied calls stay denied at the backend.
 
 ## Phase 3 · Learning improvements from the handoff
@@ -27,7 +27,6 @@ Original app restored to the root, the trained models moved to `ml/`, the separa
 - Course analytics, student analytics and the activity log, and the features on the 23 unmerged upstream branches (notifications, Google login, revision section, telegram stream and others), reviewed one at a time.
 - Fix the original's Telegram session exposure and its public invoice access.
 - Idempotent Stripe fulfilment with private invoices; rate limits, least-privilege access and request logging.
-- If real MongoDB data must survive: map IDs, memberships, lessons, progress, quiz attempts and purchases, rehearse the import on a separate database and reconcile counts.
 
 ## Commit workflow
 

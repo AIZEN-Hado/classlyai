@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
-    "db:migrate": "node --env-file-if-exists=.env db/migrate.js"
+    "db:migrate": "node --env-file-if-exists=.env db/migrate.js",
+    "test": "node --test 'test/**/*.test.js'",
+    "user:make-admin": "node --env-file-if-exists=.env db/make-admin.js"
   },
   "keywords": [],
   "author": "",

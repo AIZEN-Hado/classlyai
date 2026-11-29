@@ -35,11 +35,11 @@ function connectionOptions(name, applicationName) {
 }
 
 function createPostgresPool() {
-    return new Pool({ ...connectionOptions('DATABASE_URL', 'classlyai'), max: 5 });
+    return new Pool({ ...connectionOptions('DATABASE_URL', 'classly'), max: 5 });
 }
 
 function createMigrationClient() {
-    return new Client(connectionOptions('DATABASE_URL_DIRECT', 'classlyai-migrate'));
+    return new Client(connectionOptions('DATABASE_URL_DIRECT', 'classly-migrate'));
 }
 
 function describePostgresError(error) {

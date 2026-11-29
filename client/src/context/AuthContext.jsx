@@ -103,6 +103,10 @@ export const AuthProvider = ({ children }) => {
     };
 
     const logout = () => {
+        // End the session on the server too, so a copied token stops working. The request carries the token explicitly
+        // because it is removed from storage right after.
+        const token = localStorage.getItem('token');
+        if (token) api.post('/auth/logout', {}, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
         localStorage.removeItem('token');
         cacheUser(null);
         setUser(null);

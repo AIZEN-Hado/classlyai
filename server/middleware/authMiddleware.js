@@ -1,60 +1,47 @@
-const jwt = require('jsonwebtoken');
 const asyncHandler = require('express-async-handler');
-const User = require('../models/User');
+const policy = require('../auth/policy');
+const sessions = require('../data/sessions');
+const { getPool } = require('../data/pool');
 
-const protect = asyncHandler(async (req, res, next) => {
-    let token;
+// `getDb` returns the database to use, so tests can pass their own pool.
+function createAuthMiddleware(getDb) {
+    const protect = asyncHandler(async (req, res, next) => {
+        const header = req.headers.authorization ?? '';
+        const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+        if (!token) {
+            res.status(401);
+            throw new Error('Not authorized, no token');
+        }
 
-    if (
-        req.headers.authorization &&
-        req.headers.authorization.startsWith('Bearer')
-    ) {
-        try {
-            // Get token from header
-            token = req.headers.authorization.split(' ')[1];
-
-            // Verify token
-            const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-            // Get user from the token
-            req.user = await User.findById(decoded.id).select('-password');
-
-            if (req.user && req.user.isBlocked) {
-                res.status(403);
-                throw new Error('Your account has been blocked. Please contact support.');
-            }
-
-            next();
-        } catch (error) {
-            console.log(error);
+        const user = await sessions.findUser(getDb(), token);
+        if (!user) {
             res.status(401);
             throw new Error('Not authorized');
         }
-    }
+        if (user.isBlocked) {
+            res.status(403);
+            throw new Error('Your account has been blocked. Please contact support.');
+        }
 
-    if (!token) {
-        res.status(401);
-        throw new Error('Not authorized, no token');
-    }
-});
-
-const admin = (req, res, next) => {
-    if (req.user && req.user.role === 'admin') {
+        req.user = user;
+        req.sessionToken = token;
         next();
-    } else {
-        res.status(401);
+    });
+
+    // Signed in but not allowed is 403, so the client does not mistake it for an expired session.
+    const admin = (req, res, next) => {
+        if (policy.isAdmin(req.user)) return next();
+        res.status(403);
         throw new Error('Not authorized as an admin');
-    }
-};
+    };
 
-const instructorOnly = (req, res, next) => {
-    if (req.user && (req.user.role === 'instructor' || req.user.role === 'admin')) {
-        next();
-    } else {
-        res.status(401);
-        throw new Error('Not authorized. Instructor access required.');
-    }
-};
+    const instructorOnly = (req, res, next) => {
+        if (policy.isInstructor(req.user)) return next();
+        res.status(403);
+        throw new Error('Instructor access required.');
+    };
 
-module.exports = { protect, admin, instructorOnly };
+    return { protect, admin, instructorOnly };
+}
 
+module.exports = { ...createAuthMiddleware(getPool), createAuthMiddleware };

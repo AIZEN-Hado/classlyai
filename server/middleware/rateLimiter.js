@@ -21,7 +21,7 @@ const apiLimiter = rateLimit({
 // Stricter limiter for authentication routes - 5 attempts per 15 minutes
 const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 5,
+    max: 10,
     message: {
         message: 'Too many login attempts. Please try again after 15 minutes.',
         retryAfter: 15
@@ -34,7 +34,7 @@ const authLimiter = rateLimit({
 // Registration limiter - 3 accounts per hour per IP
 const registerLimiter = rateLimit({
     windowMs: 60 * 60 * 1000, // 1 hour
-    max: 3,
+    max: 20,
     message: {
         message: 'Too many accounts created. Please try again after an hour.',
         retryAfter: 60

@@ -21,9 +21,9 @@ async function applyMigrations(client, migrations) {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
     try {
         await client.query("SET LOCAL lock_timeout = '10s'");
-        await client.query("SELECT pg_advisory_xact_lock(hashtext('classlyai.schema_migrations'))");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext('classly.schema_migrations'))");
         await client.query(`
-            CREATE TABLE IF NOT EXISTS public.classlyai_schema_migrations (
+            CREATE TABLE IF NOT EXISTS public.schema_migrations (
                 name text PRIMARY KEY,
                 checksum text NOT NULL,
                 applied_at timestamptz NOT NULL DEFAULT now()
@@ -32,7 +32,7 @@ async function applyMigrations(client, migrations) {
 
         const { rows: applied } = await client.query(`
             SELECT name, checksum
-            FROM public.classlyai_schema_migrations
+            FROM public.schema_migrations
             ORDER BY name COLLATE "C"
         `);
 
@@ -51,7 +51,7 @@ async function applyMigrations(client, migrations) {
                 throw new Error(`Migration ${name} failed: ${error.message}`);
             }
             await client.query(
-                'INSERT INTO public.classlyai_schema_migrations (name, checksum) VALUES ($1, $2)',
+                'INSERT INTO public.schema_migrations (name, checksum) VALUES ($1, $2)',
                 [name, checksum]
             );
         }
@@ -70,13 +70,13 @@ async function main() {
     try {
         await client.connect();
         const count = await applyMigrations(client, migrations);
-        console.log(`Applied ${count} ClasslyAI migration(s).`);
+        console.log(`Applied ${count} migration(s).`);
     } finally {
         await client.end();
     }
 }
 
 main().catch(error => {
-    console.error(`ClasslyAI migration failed: ${describePostgresError(error)}`);
+    console.error(`Migration failed: ${describePostgresError(error)}`);
     process.exitCode = 1;
 });
