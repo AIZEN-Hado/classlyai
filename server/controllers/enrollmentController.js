@@ -3,6 +3,7 @@ const activities = require('../data/activities');
 const enrollments = require('../data/enrollments');
 const users = require('../data/users');
 const { getPool } = require('../data/pool');
+const { guardianFrom } = require('./attendanceController');
 
 function createEnrollmentController({ getDb = getPool } = {}) {
     const fail = (res, status, message) => {
@@ -14,7 +15,8 @@ function createEnrollmentController({ getDb = getPool } = {}) {
         const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
         const user = email ? await users.findByEmail(getDb(), email) : null;
         if (!user) fail(res, 404, 'User not found');
-        if (!(await enrollments.enroll(getDb(), req.course.id, user.id))) fail(res, 400, 'Student already enrolled');
+        const guardian = guardianFrom(res, req.body);
+        if (!(await enrollments.enroll(getDb(), req.course.id, user.id, guardian))) fail(res, 400, 'Student already enrolled');
 
         await activities.record(getDb(), { studentId: user.id, courseId: req.course.id, action: 'Enrolled', details: `Enrolled in ${req.course.title}` });
         res.status(201).json({ course: req.course.id, student: user.id, completedLectures: [], createdAt: new Date() });

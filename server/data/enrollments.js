@@ -1,8 +1,10 @@
 const escapeLike = text => text.replace(/[\\%_]/g, character => `\\${character}`);
 
 // False when the person was already enrolled.
-async function enroll(db, courseId, studentId) {
-    const { rowCount } = await db.query('INSERT INTO classly.enrollments (course_id, student_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [courseId, studentId]);
+async function enroll(db, courseId, studentId, { email = '', phone = '' } = {}) {
+    const { rowCount } = await db.query(
+        'INSERT INTO classly.enrollments (course_id, student_id, guardian_email, guardian_phone) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
+        [courseId, studentId, email, phone]);
     return rowCount > 0;
 }
 

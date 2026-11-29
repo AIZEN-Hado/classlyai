@@ -7,6 +7,8 @@ const { errorHandler } = require('./middleware/errorMiddleware');
 const { createActivityLogger } = require('./middleware/activityLogger');
 const { apiLimiter } = require('./middleware/rateLimiter');
 const { dueReminders } = require('./data/notifications');
+const { dueAbsenceAlerts } = require('./data/attendance');
+const { createMailer } = require('./services/mailer');
 const { createPurchaseController } = require('./controllers/purchaseController');
 
 const routers = [
@@ -23,7 +25,8 @@ const routers = [
     ['resources', require('./routes/resourceRoutes').createResourceRouter],
     ['student-ai', require('./routes/studentAiRoutes').createStudentAiRouter],
     ['admin', require('./routes/adminRoutes').createAdminRouter],
-    ['notifications', require('./routes/notificationRoutes').createNotificationRouter]
+    ['notifications', require('./routes/notificationRoutes').createNotificationRouter],
+    ['attendance', require('./routes/attendanceRoutes').createAttendanceRouter]
 ];
 
 function createApp({ getDb = getPool, stripe, webhookSecret, answer, limiters, limiter = apiLimiter } = {}) {
@@ -58,7 +61,7 @@ async function start() {
     // Check the newest schema dependencies before accepting traffic.
     await db.query(`
         SELECT (SELECT due_at FROM classly.due_date_reminders LIMIT 0), (SELECT expires_at FROM classly.quiz_attempts LIMIT 0),
-            (SELECT citations FROM classly.conversation_messages LIMIT 0)
+            (SELECT citations FROM classly.conversation_messages LIMIT 0), (SELECT alert_send_at FROM classly.attendance LIMIT 0)
     `);
     const app = createApp();
     const port = Number(process.env.PORT ?? 5000);
@@ -70,6 +73,15 @@ async function start() {
         const timer = setInterval(remind, 60 * 60 * 1000);
         timer.unref();
         server.once('close', () => clearInterval(timer));
+
+        // Absence alerts go out an hour after marking. Without SMTP settings they stay pending in the database until mail is configured.
+        const sendMail = createMailer();
+        if (!sendMail) return console.warn('SMTP is not configured: absence alerts will stay pending.');
+        const alert = () => dueAbsenceAlerts(db, sendMail).catch(error => console.error('Absence alerts failed.', error.code ?? error.name));
+        alert();
+        const alertTimer = setInterval(alert, 60 * 1000);
+        alertTimer.unref();
+        server.once('close', () => clearInterval(alertTimer));
     });
     server.once('error', async error => {
         console.error('Classly could not listen.', error.code ?? error.name);
