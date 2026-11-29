@@ -5,7 +5,7 @@ Read [AGENTS.md](../AGENTS.md) for workspace rules and [README.md](../README.md)
 | Item | State |
 | --- | --- |
 | Product | Classly, the React and Express learning platform. |
-| Phase | PostgreSQL migration steps 1–7 are implemented and live on Render. Both services deployed the PostgreSQL release at `21a49f6`. |
+| Phase | PostgreSQL migration steps 1–7 are implemented and live on Render. Both services are on release `fb63f9f`. |
 | Database | Migrations 007–009 were applied to the confirmed Classly database in Neon. The earlier `classlyai` schema and demo accounts were outside the migration. |
 | Client | The production build passed. The browser rehearsal exercised registration, free checkout, the private invoice, and a cited tutor answer from the bundled reranker. |
 | Verification | The consolidated suite passed 68 of 70 tests on its first run. Both failing cases passed after correcting the announcement read marker and the review fixture, with no second full run. Local reranker inference also passed. |
@@ -23,7 +23,7 @@ Read [AGENTS.md](../AGENTS.md) for workspace rules and [README.md](../README.md)
 - The owner confirmed Yash’s workspace is on Render Hobby with no payment method. The new [Classly static site](https://classly-yash.onrender.com) and [Free API](https://classly-yash-api.onrender.com/api/health) use GitHub `main` and the existing Neon database. The old workspace still hosts the older release at its existing URLs. The [README](../README.md#deploy-to-existing-render-services) records the API and static-site settings.
 - The pooled Neon URL is configured in the API’s Render environment. The direct Neon URL stays in the migration environment. Live checks passed for API health, CORS, marketplace data, the SPA rewrite, and the frontend’s configured API URL. The deployed tutor answered a question from an unlisted test course, returned an exact lesson citation, and saved it in Neon. The temporary records were removed.
 - Classly uses its own email-and-password authentication and server-side sessions. Google sign-in and paid Stripe configuration are deferred until the owner supplies provider credentials. The frontend shows the Google option when `VITE_GOOGLE_CLIENT_ID` is configured. Verify the deployed bank-details encryption key before collecting payment details.
-- The branding update renames the navigation, sign-in page, browser titles, profile templates, and invoice screens and PDFs to Classly. Push the update to `main` to deploy it to both Render services.
+- Both Render services deployed the branding update. The live browser title and sign-in page show Classly. API health, CORS, marketplace data, and the SPA rewrite also passed after the rollout.
 - The local tutor covers text questions about published lecture descriptions. Hosted quiz and notes generation, image/PDF chat attachments, instructor access to chat history, and account impersonation were retired. The roadmap tracks future improvements such as versioned lesson content and local quiz drafting.
 - The trained artifacts and their verification instructions remain in `ml/`. The older ClasslyAI experiment is available at tag `classlyai-snapshot`.
 - The earlier experiment’s tables and demo accounts remain an owner decision. Real email delivery and review of the unmerged upstream feature branches are follow-up work.
