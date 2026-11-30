@@ -6,7 +6,7 @@ The goal is to improve and extend the original Classly (the Skill Path codebase)
 
 Original app restored to the root, the trained models moved to `ml/`, the separate ClasslyAI application and its Aurora UI removed (kept at git tag `classlyai-snapshot`), docs and `AGENTS.md` rewritten.
 
-## Phase 2 · Move to PostgreSQL on Neon (in progress, see handoff.md)
+## Phase 2 · Move to PostgreSQL (in progress, see handoff.md)
 
 - Design the schema from the original's 19 Mongoose models (users, courses and sections, lectures, progress, quizzes and attempts, resources, reviews, purchases, coupons, payouts, notifications, broadcasts, activity, AI configuration, co-teachers). Use constraints, foreign keys and numbered SQL migrations.
 - Put data access behind small modules so controllers stop depending on Mongoose. Keep the REST routes and response shapes stable so the React client keeps working.

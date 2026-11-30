@@ -17,20 +17,14 @@ function connectionOptions(name, applicationName) {
         throw new Error(`${name} must specify a PostgreSQL host and database.`);
     }
 
-    const host = url.hostname.toLowerCase();
-    if (name === 'DATABASE_URL_DIRECT' && host.split('.')[0].endsWith('-pooler')) {
-        throw new Error('DATABASE_URL_DIRECT must use the direct endpoint. Turn off connection pooling in Neon’s Connect dialog.');
-    }
-
-    if (process.env.NODE_ENV === 'production' || host.endsWith('.neon.tech')) {
+    if (process.env.NODE_ENV === 'production') {
         url.searchParams.set('sslmode', 'verify-full');
     }
 
     return {
         connectionString: url.toString(),
         application_name: applicationName,
-        connectionTimeoutMillis: 5_000,
-        enableChannelBinding: true
+        connectionTimeoutMillis: 5_000
     };
 }
 

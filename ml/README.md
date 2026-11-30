@@ -36,7 +36,7 @@ False full credit means two points awarded to an answer whose true score was bel
 
 - **Benchmark:** [corpus.json](corpus.json). 12 synthetic lessons (4 sections each) split by lesson before paraphrases were written: 8 train, 2 dev, 2 test. The two seeded demo lessons join the test pool with the nine labeled questions from `eval/run.js`. Test pool: 20 passages, 25 answerable questions, 7 unsupported questions.
 - **Training:** 671 question-passage pairs from train lessons (positive plus same-lesson, lexical-hard and random negatives). Epoch count and abstention threshold (0.35) were chosen on the dev lessons only. Dev top-1 was 0.94 for every epoch setting, so the dev signal could not separate them; the one-epoch run was selected by tie-break.
-- **Baselines:** `eval/models.js` implements keyword (idf-weighted term overlap) and hybrid (reciprocal-rank fusion of keyword and the fixture hash embedding) in JavaScript because the test pool lives outside PostgreSQL. The reranker reorders the hybrid top five. These are equivalents of, not the same code as, the PostgreSQL strategies; the real SQL strategies run on the seeded Neon demo via `npm run eval:classlyai`.
+- **Baselines:** `eval/models.js` implements keyword (idf-weighted term overlap) and hybrid (reciprocal-rank fusion of keyword and the fixture hash embedding) in JavaScript because the test pool lives outside PostgreSQL. The reranker reorders the hybrid top five. These are equivalents of, not the same code as, the PostgreSQL strategies; the real SQL strategies run on the seeded PostgreSQL demo via `npm run eval:classlyai`.
 
 | Test lessons (25 answerable) | Top-1 | MRR@5 | Paraphrase top-1 |
 | --- | ---: | ---: | ---: |
@@ -46,7 +46,7 @@ False full credit means two points awarded to an answer whose true score was bel
 
 Recall@5 is 1.0 for all three because the pool is small. Abstention on the 7 unsupported questions: the reranker threshold abstained on 6 and wrongly answered 1; it answered 23 of 25 answerable questions with the correct top passage. The existing extractive rule on hybrid abstained on 7/7 but answered only 16/25 correctly.
 
-In the tutor the reranker filters and orders the retrieved passages; the extractive answer step and `validateAnswer` still cite exact quotes from them, and an empty reranked set abstains. On the seeded Neon demo the tutor cited the expected section in 9/9 cases, abstained 3/3, and passed both isolation checks with no provider credentials.
+In the tutor the reranker filters and orders the retrieved passages; the extractive answer step and `validateAnswer` still cite exact quotes from them, and an empty reranked set abstains. On the seeded PostgreSQL demo the tutor cited the expected section in 9/9 cases, abstained 3/3, and passed both isolation checks with no provider credentials.
 
 ## Limits
 
@@ -82,7 +82,7 @@ The tutor used to quote the sentence with the most word overlap with the questio
 | Reranker behind the overlap rule | 16 | 6 | 3 | 7 of 7 |
 | Reranker with its own threshold (shipped) | 18 | 1 | 6 | 7 of 7 |
 
-Removing the overlap rule cut false abstentions on paraphrased questions from six to one without losing any correct abstention. The cost is more answered questions where the picked sentence is wrong or only partly answers, for example "How can the client recover the result after losing the server response?" still quotes "A client can lose the response after the server commits." because the reranker was trained on question-to-section pairs, not question-to-sentence pairs. Sentence-level training pairs would be the next improvement. The seeded Neon benchmark is unchanged: nine of nine sections cited, three of three abstentions, both isolation checks passed.
+Removing the overlap rule cut false abstentions on paraphrased questions from six to one without losing any correct abstention. The cost is more answered questions where the picked sentence is wrong or only partly answers, for example "How can the client recover the result after losing the server response?" still quotes "A client can lose the response after the server commits." because the reranker was trained on question-to-section pairs, not question-to-sentence pairs. Sentence-level training pairs would be the next improvement. The seeded PostgreSQL benchmark is unchanged: nine of nine sections cited, three of three abstentions, both isolation checks passed.
 
 ### Sentence-level retraining of the reranker
 

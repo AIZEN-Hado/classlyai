@@ -48,5 +48,5 @@ Every domain so far had at least one of these:
 - `ON DELETE RESTRICT` reports SQLSTATE `23001`, not `23503`.
 - A failed request's `req.params` is not available to a global `finish` handler reliably; derive ids from the URL.
 - `node --test test/` fails on a folder; pass the glob `'test/**/*.test.js'` (the runner script does).
-- Neon closes idle connections; the test helper connects only when it needs to.
+- Hosted databases close idle connections; the test helper connects only when it needs to.
 - Mount `createApp` from `server/index.js` to test the complete API against a scratch PostgreSQL database. Use provider fixtures for payment traffic.
