@@ -25,7 +25,8 @@ const findSession = async (db, courseId, sessionId) => (await db.query(
 // Every enrolled student, with their mark for this session (null until marked).
 async function roster(db, courseId, sessionId) {
     const { rows } = await db.query(`
-        SELECT account.id AS "_id", account.name, account.email, attendance.status, attendance.alert_status AS "alertStatus"
+        SELECT account.id AS "_id", account.name, account.email, attendance.status, attendance.alert_status AS "alertStatus",
+            enrollment.guardian_email AS "guardianEmail", enrollment.guardian_phone AS "guardianPhone"
         FROM classly.enrollments AS enrollment JOIN classly.users AS account ON account.id = enrollment.student_id
         LEFT JOIN classly.attendance AS attendance ON attendance.session_id = $2 AND attendance.student_id = enrollment.student_id
         WHERE enrollment.course_id = $1 ORDER BY account.name
@@ -90,6 +91,31 @@ async function setGuardian(db, courseId, studentId, { email, phone }) {
     return rowCount > 0;
 }
 
+// Enrols the listed students (matched by account email) and saves their guardian contact in one statement. A student who is
+// already enrolled keeps their progress and only gets the contact details that are not blank. `rows` has unique, lower-case emails.
+async function importRoster(db, courseId, rows) {
+    const { rows: done } = await db.query(`
+        WITH input AS (
+            SELECT * FROM unnest($2::text[], $3::text[], $4::text[]) AS row(email, guardian_email, guardian_phone)
+        ), saved AS (
+            INSERT INTO classly.enrollments (course_id, student_id, guardian_email, guardian_phone)
+            SELECT $1, account.id, input.guardian_email, input.guardian_phone
+            FROM input JOIN classly.users AS account ON account.email = input.email
+            ON CONFLICT (course_id, student_id) DO UPDATE SET
+                guardian_email = COALESCE(NULLIF(EXCLUDED.guardian_email, ''), enrollments.guardian_email),
+                guardian_phone = COALESCE(NULLIF(EXCLUDED.guardian_phone, ''), enrollments.guardian_phone)
+            RETURNING student_id, (xmax = 0) AS added
+        )
+        SELECT account.email, saved.added FROM saved JOIN classly.users AS account ON account.id = saved.student_id
+    `, [courseId, rows.map(row => row.email), rows.map(row => row.guardianEmail), rows.map(row => row.guardianPhone)]);
+    const found = new Set(done.map(row => row.email));
+    return {
+        added: done.filter(row => row.added).length,
+        updated: done.filter(row => !row.added).length,
+        notFound: rows.map(row => row.email).filter(email => !found.has(email))
+    };
+}
+
 function absenceEmail(row) {
     const when = new Date(row.heldAt).toLocaleString('en-IN', { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' });
     return {
@@ -139,4 +165,4 @@ async function dueAbsenceAlerts(db, sendMail, { limit = 50, maxAttempts = 3, ret
     return { claimed: rows.length, sent };
 }
 
-module.exports = { createSession, listSessions, findSession, roster, mark, summary, mine, setGuardian, dueAbsenceAlerts, absenceEmail };
+module.exports = { createSession, listSessions, findSession, roster, mark, summary, mine, setGuardian, importRoster, dueAbsenceAlerts, absenceEmail };

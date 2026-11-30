@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FaChartBar, FaHistory, FaBan, FaTrash, FaSearch, FaUserPlus } from 'react-icons/fa';
+import { FaChartBar, FaHistory, FaBan, FaTrash, FaSearch, FaUserPlus, FaFileExcel } from 'react-icons/fa';
+import { readSheet } from 'read-excel-file/browser';
 import api from '../../api/axios';
 import Pagination from '../ui/Pagination';
 import { showSuccess, showError } from '../../utils/toast';
@@ -22,6 +23,8 @@ const StudentsTab = ({
     const [enrollEmail, setEnrollEmail] = useState('');
     const [guardianEmail, setGuardianEmail] = useState('');
     const [guardianPhone, setGuardianPhone] = useState('');
+    const [isImporting, setIsImporting] = useState(false);
+    const [importResult, setImportResult] = useState(null);
     const [isEnrolling, setIsEnrolling] = useState(false);
     const [studentLimit, setStudentLimit] = useState(15);
     const [studentTotal, setStudentTotal] = useState(0);
@@ -70,6 +73,38 @@ const StudentsTab = ({
             }
         } finally {
             setIsEnrolling(false);
+        }
+    };
+
+    // Read an .xlsx student list in the browser and send its rows. The first row holds the headings: Email, then optionally
+    // Parent/Guardian email and phone, in any order.
+    const handleImport = async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        setIsImporting(true);
+        setImportResult(null);
+        try {
+            const sheet = await readSheet(file);
+            const headers = (sheet[0] || []).map(cell => String(cell ?? '').trim().toLowerCase());
+            const column = (pattern) => headers.findIndex(heading => pattern.test(heading));
+            const emailAt = column(/^(student\s*)?e-?mail(\s*address)?$/);
+            const guardianEmailAt = column(/(parent|guardian).*e-?mail/);
+            const guardianPhoneAt = column(/(parent|guardian)?.*(phone|mobile)/);
+            if (emailAt === -1) return showError('The first row of the sheet must have an "Email" column.');
+            const cell = (row, at) => (at === -1 || row[at] == null ? '' : String(row[at]).trim());
+            const rows = sheet.slice(1).filter(row => cell(row, emailAt)).map(row => ({
+                email: cell(row, emailAt), guardianEmail: cell(row, guardianEmailAt), guardianPhone: cell(row, guardianPhoneAt),
+            }));
+            if (rows.length === 0) return showError('No students found in the sheet.');
+            if (rows.length > 500) return showError('Import at most 500 students at a time.');
+            const { data } = await api.post(`/attendance/${courseId}/import`, { rows });
+            setImportResult(data);
+            fetchStudents(studentPage, debouncedStudentKeyword);
+        } catch (error) {
+            if (!error.handled) showError(error, 'Could not import that file. Use an .xlsx file.');
+        } finally {
+            setIsImporting(false);
         }
     };
 
@@ -260,6 +295,30 @@ const StudentsTab = ({
                             The user will be immediately enrolled in this course. They must already have an account on the platform.
                         </p>
                     </form>
+                </div>
+
+                <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 shadow-sm p-6 mt-6 transition-colors">
+                    <h2 className="text-sm font-semibold text-zinc-900 dark:text-white mb-2 flex items-center gap-2">
+                        <FaFileExcel className="text-zinc-400 dark:text-zinc-500" /> Import from Excel
+                    </h2>
+                    <p className="text-[11px] text-zinc-400 dark:text-zinc-500 leading-relaxed mb-4">
+                        Use an .xlsx file. Put the headings in the first row: Email, Parent email, Parent phone. Students need an account already.
+                        Importing again updates the parent details of students who are enrolled.
+                    </p>
+                    <label className={`block w-full text-center bg-zinc-900 dark:bg-blue-600 text-white py-2.5 rounded-md text-xs font-semibold transition-colors shadow-sm ${isImporting ? 'opacity-70' : 'cursor-pointer hover:bg-zinc-800 dark:hover:bg-blue-700'}`}>
+                        {isImporting ? 'Importing...' : 'Choose .xlsx file'}
+                        <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" disabled={isImporting} onChange={handleImport} />
+                    </label>
+                    {importResult && (
+                        <div className="mt-4 text-xs text-zinc-600 dark:text-zinc-300 space-y-2" role="status">
+                            <p className="font-semibold">{importResult.added} enrolled, {importResult.updated} updated, {importResult.skipped.length} skipped.</p>
+                            {importResult.skipped.length > 0 && (
+                                <ul className="max-h-40 overflow-y-auto space-y-1 text-red-600 dark:text-red-400">
+                                    {importResult.skipped.map((item, index) => <li key={index}>{item.email || '(blank)'}: {item.reason}</li>)}
+                                </ul>
+                            )}
+                        </div>
+                    )}
                 </div>
             </div>
         </div>

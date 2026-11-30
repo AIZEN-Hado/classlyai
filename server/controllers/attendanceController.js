@@ -1,17 +1,22 @@
 const asyncHandler = require('express-async-handler');
 const { getPool } = require('../data/pool');
+const policy = require('../auth/policy');
 const attendance = require('../data/attendance');
 const { fail, text, number, uuid, audit } = require('../middleware/http');
 
 const statuses = ['present', 'absent', 'late'];
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const phonePattern = /^\+?\d{7,15}$/;
+const cleanEmail = value => (typeof value === 'string' ? value.trim().toLowerCase() : '');
+const cleanPhone = value => (typeof value === 'string' ? value.replace(/[\s-]/g, '') : '');
+const validEmail = email => email.length <= 254 && !email.includes('\0') && emailPattern.test(email);
 
 // Optional guardian contact, as given when a student is enrolled. Blank means none.
 function guardianFrom(res, body = {}) {
-    const email = typeof body.guardianEmail === 'string' ? body.guardianEmail.trim().toLowerCase() : '';
-    if (email && (email.length > 254 || email.includes('\0') || !emailPattern.test(email))) fail(res, 400, 'Enter a valid guardian email address.');
-    const phone = typeof body.guardianPhone === 'string' ? body.guardianPhone.replace(/[\s-]/g, '') : '';
-    if (phone && !/^\+?\d{7,15}$/.test(phone)) fail(res, 400, 'Enter a valid guardian phone number.');
+    const email = cleanEmail(body.guardianEmail);
+    if (email && !validEmail(email)) fail(res, 400, 'Enter a valid guardian email address.');
+    const phone = cleanPhone(body.guardianPhone);
+    if (phone && !phonePattern.test(phone)) fail(res, 400, 'Enter a valid guardian phone number.');
     return { email, phone };
 }
 
@@ -38,7 +43,9 @@ function createAttendanceController({ getDb = getPool } = {}) {
 
     const getRoster = asyncHandler(async (req, res) => {
         const session = await sessionOf(req, res);
-        res.json({ session, students: await attendance.roster(getDb(), req.course.id, session._id) });
+        const students = await attendance.roster(getDb(), req.course.id, session._id);
+        // Parents' contact details go only to people who may manage students, not to every co-teacher.
+        res.json({ session, students: policy.can.manageStudents(req.access) ? students : students.map(({ guardianEmail, guardianPhone, ...student }) => student) });
     });
 
     const markAttendance = asyncHandler(async (req, res) => {
@@ -60,7 +67,33 @@ function createAttendanceController({ getDb = getPool } = {}) {
         res.json({ message: 'Guardian contact saved' });
     });
 
-    const thresholdOf = (req, res) => (req.query.threshold === undefined ? 75 : number(res, req.query.threshold, 'threshold', 0, 100));
+    // A spreadsheet of students: each row enrols the student with that account email and saves their guardian contact.
+    // Bad rows are skipped and reported, so one typo does not block the rest.
+    const importStudents = asyncHandler(async (req, res) => {
+        const rows = req.body?.rows;
+        if (!Array.isArray(rows) || !rows.length || rows.length > 500) fail(res, 400, 'Send between 1 and 500 rows');
+        const skipped = [];
+        const unique = new Map();
+        for (const row of rows) {
+            const email = cleanEmail(row?.email);
+            const guardianEmail = cleanEmail(row?.guardianEmail);
+            const guardianPhone = cleanPhone(row?.guardianPhone);
+            const reason = !validEmail(email) ? 'Not a valid student email'
+                : guardianEmail && !validEmail(guardianEmail) ? 'Not a valid guardian email'
+                : guardianPhone && !phonePattern.test(guardianPhone) ? 'Not a valid guardian phone number' : null;
+            if (reason) skipped.push({ email: String(row?.email ?? '').slice(0, 254), reason });
+            else unique.set(email, { email, guardianEmail, guardianPhone }); // the last row for an email wins
+        }
+        const result = unique.size ? await attendance.importRoster(getDb(), req.course.id, [...unique.values()]) : { added: 0, updated: 0, notFound: [] };
+        audit(res, 'Students Imported', req.course.id);
+        res.json({
+            added: result.added,
+            updated: result.updated,
+            skipped: [...skipped, ...result.notFound.map(email => ({ email, reason: 'No account with this email. Ask the student to sign up first.' }))]
+        });
+    });
+
+    const thresholdOf =(req, res) => (req.query.threshold === undefined ? 75 : number(res, req.query.threshold, 'threshold', 0, 100));
 
     const getSummary = asyncHandler(async (req, res) => {
         const threshold = thresholdOf(req, res);
@@ -79,7 +112,7 @@ function createAttendanceController({ getDb = getPool } = {}) {
         res.json(await attendance.mine(getDb(), req.course.id, req.user.id));
     });
 
-    return { createSession, listSessions, getRoster, markAttendance, setGuardian, getSummary, exportCsv, getMine };
+    return { createSession, listSessions, getRoster, markAttendance, setGuardian, importStudents, getSummary, exportCsv, getMine };
 }
 
 module.exports = { createAttendanceController, guardianFrom };

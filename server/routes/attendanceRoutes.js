@@ -16,7 +16,8 @@ function createAttendanceRouter({ getDb = getPool } = {}) {
     router.get('/:courseId/sessions/:sessionId', verifyCourseAccess, controller.getRoster);
     router.put('/:courseId/sessions/:sessionId/marks', verifyStudentManagementPermission, controller.markAttendance);
     router.put('/:courseId/students/:studentId/guardian', verifyStudentManagementPermission, controller.setGuardian);
-    router.get('/:courseId/summary', verifyCourseAccess, controller.getSummary);
+    router.post('/:courseId/import', verifyStudentManagementPermission, controller.importStudents);
+    router.get('/:courseId/summary',verifyCourseAccess, controller.getSummary);
     router.get('/:courseId/export.csv', verifyCourseAccess, controller.exportCsv);
     router.get('/:courseId/mine', loadCourseAccess, controller.getMine);
     return router;

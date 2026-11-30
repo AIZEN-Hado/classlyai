@@ -176,4 +176,48 @@ describe('Attendance and absence alerts on PostgreSQL', { skip: !adminUrl }, () 
         assert.equal((await call('GET', `/api/attendance/${course._id}/mine`, await person('Outsider'))).status, 403);
         assert.equal(session._id !== second._id, true);
     });
+
+    it('shows parent contacts only to people who may manage students, and lets them correct one', async () => {
+        const { teacher, course, session, withGuardian, withoutGuardian } = await fixture();
+        const coTeacher = await person('Co Teacher', 'instructor');
+        await q('INSERT INTO classly.course_teachers (course_id, teacher_id, added_by, manage_content) VALUES ($1, $2, $3, true)', [course._id, coTeacher.id, teacher.id]);
+        const roster = who => call('GET', `/api/attendance/${course._id}/sessions/${session._id}`, who);
+        const asTeacher = (await roster(teacher)).data.students.find(student => student._id === withGuardian.id);
+        assert.deepEqual([asTeacher.guardianEmail, asTeacher.guardianPhone], ['parent@example.test', '+919800000000']);
+        const asCoTeacher = await roster(coTeacher);
+        assert.equal(asCoTeacher.status, 200, 'a co-teacher may still read the register');
+        assert.ok(asCoTeacher.data.students.every(student => !('guardianEmail' in student) && !('guardianPhone' in student)));
+
+        const put = (who, body) => call('PUT', `/api/attendance/${course._id}/students/${withoutGuardian.id}/guardian`, who, body);
+        assert.equal((await put(coTeacher, { guardianEmail: 'x@example.test' })).status, 403);
+        assert.equal((await put(teacher, { guardianEmail: 'broken' })).status, 400);
+        assert.equal((await put(teacher, { guardianEmail: ' Mum@Example.test ', guardianPhone: '98000-33333' })).status, 200);
+        const saved = (await roster(teacher)).data.students.find(student => student._id === withoutGuardian.id);
+        assert.deepEqual([saved.guardianEmail, saved.guardianPhone], ['mum@example.test', '9800033333']);
+    });
+
+    it('imports a spreadsheet: enrols new students, updates contacts, keeps progress, and reports the rows it skipped', async () => {
+        const { teacher, course, withGuardian } = await fixture();
+        const fresh = await person('Fresh Student');
+        const importRows = (who, rows) => call('POST', `/api/attendance/${course._id}/import`, who, { rows });
+        const contact = async student => (await q('SELECT guardian_email AS email, guardian_phone AS phone FROM classly.enrollments WHERE course_id = $1 AND student_id = $2', [course._id, student.id])).rows[0];
+
+        assert.equal((await importRows(withGuardian, [{ email: fresh.email }])).status, 403, 'a student cannot import');
+        assert.equal((await importRows(teacher, [])).status, 400);
+
+        const result = await importRows(teacher, [
+            { email: ` ${fresh.email.toUpperCase()} `, guardianEmail: 'Mum@Example.test', guardianPhone: '98000 11111' },
+            { email: fresh.email, guardianEmail: 'dad@example.test', guardianPhone: '9800011111' }, // the last row for an email wins
+            { email: withGuardian.email, guardianEmail: '', guardianPhone: '+919800099999' }, // blank cell keeps the existing guardian email
+            { email: 'nobody@example.test', guardianEmail: 'x@example.test' },
+            { email: 'not-an-email' },
+            { email: withGuardian.email, guardianEmail: 'broken' }
+        ]);
+        assert.equal(result.status, 200);
+        assert.deepEqual([result.data.added, result.data.updated], [1, 1]);
+        assert.deepEqual(result.data.skipped.map(item => item.email).sort(), [withGuardian.email, 'nobody@example.test', 'not-an-email'].sort());
+        assert.deepEqual(await contact(fresh), { email: 'dad@example.test', phone: '9800011111' });
+        assert.deepEqual(await contact(withGuardian), { email: 'parent@example.test', phone: '+919800099999' });
+        assert.equal((await q('SELECT 1 FROM classly.users WHERE email = $1', ['nobody@example.test'])).rowCount, 0, 'no account is created');
+    });
 });

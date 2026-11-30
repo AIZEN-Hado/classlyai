@@ -22,6 +22,7 @@ const AttendanceTab = ({ courseId, canMark }) => {
     const [open, setOpen] = useState(null); // { session, students }
     const [marks, setMarks] = useState({});
     const [saving, setSaving] = useState(false);
+    const [editing, setEditing] = useState(null); // { id, email, phone } while a parent's contact is being corrected
 
     const load = useCallback(async () => {
         try {
@@ -75,6 +76,22 @@ const AttendanceTab = ({ courseId, canMark }) => {
             if (!error.handled) showError(error, 'Failed to save attendance');
         } finally {
             setSaving(false);
+        }
+    };
+
+    const saveGuardian = async (e) => {
+        e.preventDefault();
+        try {
+            await api.put(`/attendance/${courseId}/students/${editing.id}/guardian`, { guardianEmail: editing.email, guardianPhone: editing.phone });
+            setOpen(current => ({
+                ...current,
+                students: current.students.map(student => (student._id === editing.id
+                    ? { ...student, guardianEmail: editing.email.trim().toLowerCase(), guardianPhone: editing.phone.replace(/[\s-]/g, '') } : student)),
+            }));
+            setEditing(null);
+            showSuccess('Parent contact saved');
+        } catch (error) {
+            if (!error.handled) showError(error, 'Failed to save parent contact');
         }
     };
 
@@ -149,6 +166,23 @@ const AttendanceTab = ({ courseId, canMark }) => {
                                 <div className="min-w-0">
                                     <p className="text-sm font-medium text-zinc-900 dark:text-white">{student.name}</p>
                                     <p className="text-xs text-zinc-500">{student.email}</p>
+                                    {canMark && (editing?.id === student._id ? (
+                                        <form onSubmit={saveGuardian} className="flex flex-wrap items-center gap-2 mt-2">
+                                            <input type="email" aria-label="Parent email" className={`${input} py-1 text-xs`} placeholder="parent@example.com"
+                                                value={editing.email} onChange={e => setEditing({ ...editing, email: e.target.value })} />
+                                            <input type="tel" aria-label="Parent phone" className={`${input} py-1 text-xs w-36`} placeholder="+91 98000 00000"
+                                                value={editing.phone} onChange={e => setEditing({ ...editing, phone: e.target.value })} />
+                                            <button type="submit" className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline">Save</button>
+                                            <button type="button" onClick={() => setEditing(null)} className="text-xs text-zinc-500 hover:underline">Cancel</button>
+                                        </form>
+                                    ) : (
+                                        <p className="text-xs text-zinc-500 mt-0.5">
+                                            {student.guardianEmail ? `Parent: ${student.guardianEmail}` : <span className="text-amber-600 dark:text-amber-400">No parent email, so absence alerts go to the student</span>}
+                                            {' '}
+                                            <button type="button" onClick={() => setEditing({ id: student._id, email: student.guardianEmail ?? '', phone: student.guardianPhone ?? '' })}
+                                                className="text-blue-600 dark:text-blue-400 hover:underline">Edit</button>
+                                        </p>
+                                    ))}
                                 </div>
                                 <div className="flex gap-1" role="radiogroup" aria-label={`Attendance for ${student.name}`}>
                                     {statuses.map(({ id, label }) => (
