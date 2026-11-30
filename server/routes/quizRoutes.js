@@ -4,10 +4,10 @@ const { createAuthMiddleware } = require('../middleware/authMiddleware');
 const { isId } = require('../data/access');
 const { getPool } = require('../data/pool');
 
-function createQuizRouter({ getDb = getPool } = {}) {
+function createQuizRouter({ getDb = getPool, judge } = {}) {
     const router = express.Router();
     const { protect } = createAuthMiddleware(getDb);
-    const quiz = createQuizController({ getDb });
+    const quiz = createQuizController({ getDb, judge });
 
     for (const name of ['id', 'courseId', 'attemptId']) {
         router.param(name, (_req, res, next, value) => (isId(value) ? next() : res.status(404).json({ message: 'Not found' })));

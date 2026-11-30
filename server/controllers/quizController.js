@@ -5,6 +5,7 @@ const quizzes = require('../data/quizzes');
 const activities = require('../data/activities');
 const { notifyCourseStudents } = require('../data/notifications');
 const { getPool } = require('../data/pool');
+const { judgeShortAnswers } = require('../services/answerGrader');
 
 const maxQuestions = 100;
 const maxAnswerLength = 2000;
@@ -85,7 +86,7 @@ function readQuiz(res, body, creating = false) {
     return patch;
 }
 
-function grade(res, submitted, quiz) {
+async function grade(res, submitted, quiz, judge) {
     const seen = new Set();
     const graded = submitted.map(entry => {
         const index = entry?.questionIndex;
@@ -111,13 +112,21 @@ function grade(res, submitted, quiz) {
             : answer === question.correctAnswer;
         return { questionIndex: index, answer, isCorrect, pointsEarned: isCorrect ? question.points : 0 };
     });
+    // Short answers that miss the key exactly get a second look from the local grader, which can only add credit.
+    const retry = graded.filter(answer => !answer.isCorrect && quiz.questions[answer.questionIndex].questionType === 'short-answer' && answer.answer);
+    const credited = await judge(retry.map(answer => [quiz.questions[answer.questionIndex].correctAnswer, answer.answer]));
+    retry.forEach((answer, position) => {
+        if (!credited[position]) return;
+        answer.isCorrect = true;
+        answer.pointsEarned = quiz.questions[answer.questionIndex].points;
+    });
     const cents = graded.reduce((sum, answer) => sum + Math.round(answer.pointsEarned * 100), 0);
     const totalCents = Math.round(quiz.totalPoints * 100);
     const percentage = totalCents ? Math.round(100 * cents / totalCents) : 0;
     return { graded, score: cents / 100, percentage, passed: totalCents > 0 && percentage >= quiz.passingScore };
 }
 
-function createQuizController({ getDb = getPool } = {}) {
+function createQuizController({ getDb = getPool, judge = judgeShortAnswers } = {}) {
     async function courseAccess(db, req, res, courseId) {
         const access = await loadAccess(db, req.user, courseId);
         if (!access) fail(res, 404, 'Course not found');
@@ -288,7 +297,7 @@ function createQuizController({ getDb = getPool } = {}) {
             }
 
             const snapshot = open.snapshot ?? quiz;
-            const marked = grade(res, answers, snapshot);
+            const marked = await grade(res, answers, snapshot, judge);
             const attempt = await quizzes.finish(db, {
                 attemptId, status: 'completed', completedAt: open.serverTime, ...marked
             });

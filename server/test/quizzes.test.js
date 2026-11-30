@@ -33,7 +33,7 @@ describe('Quizzes and attempts on PostgreSQL', { skip: !adminUrl }, () => {
         app.use(express.json());
         app.use(createActivityLogger(getDb));
         app.use('/api/auth', createAuthRouter({ getDb, limiters: { authLimiter: noLimit, registerLimiter: noLimit } }));
-        app.use(root, createQuizRouter({ getDb }));
+        app.use(root, createQuizRouter({ getDb, judge: async pairs => pairs.map(() => false) }));
         app.use(errorHandler);
         server = createServer(app);
         server.listen(0, '127.0.0.1');
