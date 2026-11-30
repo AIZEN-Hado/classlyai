@@ -2,6 +2,23 @@ import React from 'react';
 import ReactPlayer from 'react-player';
 import { FaPlayCircle, FaBookOpen } from 'react-icons/fa';
 
+// Wrapper to add the external link button
+const PlayerWrapper = ({ url, children }) => (
+    <div className="relative w-full h-full group">
+        {children}
+        <div className="absolute top-4 right-4 z-20 opacity-0 group-hover:opacity-100 transition-opacity">
+            <a
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                className="bg-black/70 hover:bg-black text-white px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-2 backdrop-blur-sm transition"
+            >
+                <FaPlayCircle /> Open original link
+            </a>
+        </div>
+    </div>
+);
+
 const VideoPlayer = ({ url, onProgress, onDuration, onEnded }) => {
     // Helper to determine player type
     const getPlayerType = (url) => {
@@ -23,26 +40,9 @@ const VideoPlayer = ({ url, onProgress, onDuration, onEnded }) => {
         );
     }
 
-    // Wrapper to add the external link button
-    const PlayerWrapper = ({ children }) => (
-        <div className="relative w-full h-full group">
-            {children}
-            <div className="absolute top-4 right-4 z-20 opacity-0 group-hover:opacity-100 transition-opacity">
-                <a
-                    href={url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="bg-black/70 hover:bg-black text-white px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-2 backdrop-blur-sm transition"
-                >
-                    <FaPlayCircle /> Open original link
-                </a>
-            </div>
-        </div>
-    );
-
     if (type === 'telegram') {
         return (
-            <PlayerWrapper>
+            <PlayerWrapper url={url}>
                 <div className="w-full h-full bg-zinc-900 flex flex-col items-center justify-center relative">
                     <div className="text-center p-6 z-10">
                         <div className="w-16 h-16 bg-blue-600 rounded-full flex items-center justify-center text-white text-3xl mx-auto mb-4 shadow-lg ">
@@ -80,7 +80,7 @@ const VideoPlayer = ({ url, onProgress, onDuration, onEnded }) => {
         }
 
         return (
-            <PlayerWrapper>
+            <PlayerWrapper url={url}>
                 <iframe
                     src={embedUrl}
                     className="w-full h-full"
@@ -95,7 +95,7 @@ const VideoPlayer = ({ url, onProgress, onDuration, onEnded }) => {
     // YouTube: Use ReactPlayer with clean embed config
     if (type === 'youtube') {
         return (
-            <PlayerWrapper>
+            <PlayerWrapper url={url}>
                 <div className="relative w-full h-full bg-black flex items-center justify-center">
                     <ReactPlayer
                         url={url}
@@ -127,7 +127,7 @@ const VideoPlayer = ({ url, onProgress, onDuration, onEnded }) => {
 
     // Default: Use ReactPlayer (Handles Direct Files, SoundCloud, Twitch, etc.)
     return (
-        <PlayerWrapper>
+        <PlayerWrapper url={url}>
             <div className="relative w-full h-full bg-black flex items-center justify-center">
                 <ReactPlayer
                     url={url}

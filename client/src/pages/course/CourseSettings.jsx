@@ -13,7 +13,7 @@ const CourseSettings = ({ isEmbedded = false }) => {
     const [saving, setSaving] = useState(false);
     const [activeTab, setActiveTab] = useState('general');
 
-    const [course, setCourse] = useState(null);
+    const [, setCourse] = useState(null);
     const [tagInput, setTagInput] = useState('');
     const [formData, setFormData] = useState({
         title: '',
@@ -56,8 +56,7 @@ const CourseSettings = ({ isEmbedded = false }) => {
         newContent: false, newBroadcast: false, newQuiz: false,
         dueDateReminder: false, aiAccessChange: false, progressMilestone: false
     });
-    const [notifLoaded, setNotifLoaded] = useState(false);
-    const [notifSaving, setNotifSaving] = useState(false);
+    const [, setNotifLoaded] = useState(false);
 
     useEffect(() => {
         if (id) {
@@ -106,7 +105,7 @@ const CourseSettings = ({ isEmbedded = false }) => {
             }
             setNotifLoaded(true);
             setLoading(false);
-        } catch (err) {
+        } catch {
             showError('Failed to load course settings');
             navigate(`/admin/course/${id}`);
         }
@@ -118,7 +117,7 @@ const CourseSettings = ({ isEmbedded = false }) => {
         try {
             await api.put(`/courses/${id}`, { ...formData, notificationSettings: notifSettings });
             showSuccess('Settings saved successfully');
-        } catch (error) {
+        } catch {
             showError('Error saving settings');
         } finally {
             setSaving(false);

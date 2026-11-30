@@ -49,7 +49,7 @@ const CourseLanding = () => {
             setCourse(res.data.course);
             setReviews(res.data.reviews);
             // All sections collapsed by default
-        } catch (error) {
+        } catch {
             showError('Course not found');
             navigate('/marketplace');
         } finally {
@@ -74,7 +74,7 @@ const CourseLanding = () => {
                 setReviewRating(res.data.rating);
                 setReviewComment(res.data.comment);
             }
-        } catch (error) {
+        } catch {
             // No existing review - that's fine
         }
     };
@@ -120,7 +120,7 @@ const CourseLanding = () => {
         try {
             await api.post(`/reviews/${reviewId}/helpful`);
             fetchCourse();
-        } catch (error) {
+        } catch {
             showError('Failed to mark review as helpful');
         }
     };
@@ -417,7 +417,7 @@ const CourseLanding = () => {
                                 Course curriculum
                             </h2>
                             <div className="bg-white dark:bg-zinc-900 rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
-                                {course.sections?.map((section, index) => (
+                                {course.sections?.map((section) => (
                                     <div key={section._id} className="border-b border-zinc-200 dark:border-zinc-700 last:border-0">
                                         <button
                                             onClick={() => toggleSection(section._id)}

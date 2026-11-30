@@ -6,8 +6,6 @@ import { showSuccess, showError } from '../../utils/toast';
 const ManageCoupons = ({ embeddedCourseId }) => {
     const courseId = embeddedCourseId;
 
-    if (!courseId) return null;
-
     const [coupons, setCoupons] = useState([]);
     const [loading, setLoading] = useState(true);
     const [showModal, setShowModal] = useState(false);
@@ -34,7 +32,7 @@ const ManageCoupons = ({ embeddedCourseId }) => {
     });
 
     useEffect(() => {
-        fetchData(page);
+        if (courseId) fetchData(page);
     }, [courseId, page]);
 
     const fetchData = async (currentPage = 1) => {
@@ -50,7 +48,7 @@ const ManageCoupons = ({ embeddedCourseId }) => {
                 setTotalPages(1);
                 setTotalCoupons(couponsRes.data.length);
             }
-        } catch (error) {
+        } catch {
             showError('Failed to load coupons');
         } finally {
             setLoading(false);
@@ -140,7 +138,7 @@ const ManageCoupons = ({ embeddedCourseId }) => {
             fetchData(page);
             setShowDeleteModal(false);
             setCouponToDelete(null);
-        } catch (error) {
+        } catch {
             showError('Failed to delete coupon');
         } finally {
             setDeleting(false);
@@ -152,7 +150,7 @@ const ManageCoupons = ({ embeddedCourseId }) => {
             await api.put(`/coupons/${coupon._id}`, { isActive: !coupon.isActive });
             showSuccess(coupon.isActive ? 'Coupon deactivated' : 'Coupon activated');
             fetchData(page);
-        } catch (error) {
+        } catch {
             showError('Failed to update coupon');
         }
     };
@@ -178,6 +176,8 @@ const ManageCoupons = ({ embeddedCourseId }) => {
             </div>
         );
     }
+
+    if (!courseId) return null;
 
     return (
         <div className="h-full flex flex-col">

@@ -1,6 +1,6 @@
-import { useState, useEffect, useContext } from 'react';
+import { useState, useEffect } from 'react';
 import TabLabel from '../../components/ui/TabLabel';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
     FaUsers, FaChalkboardTeacher, FaGraduationCap, FaBook,
     FaChartLine, FaMoneyCheckAlt, FaHistory,

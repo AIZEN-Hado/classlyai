@@ -280,16 +280,6 @@ const StudentCourseDetails = () => {
         }
     };
 
-    // Fetch unread broadcast count
-    const fetchUnreadCount = async () => {
-        try {
-            const res = await api.get(`/broadcasts/course/${id}/unread-count`);
-            setUnreadBroadcastCount(res.data.unreadCount || 0);
-        } catch (err) {
-            console.error("Failed to fetch unread count", err);
-        }
-    };
-
     // Mark broadcasts as read
     const markBroadcastsAsRead = async () => {
         try {

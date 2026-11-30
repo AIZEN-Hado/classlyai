@@ -18,7 +18,7 @@ const InvoicePage = () => {
         try {
             const res = await api.get(`/purchase/invoice/${invoiceNumber}`);
             setInvoice(res.data);
-        } catch (error) {
+        } catch {
             showError('Invoice not found');
         } finally {
             setLoading(false);
@@ -39,7 +39,7 @@ const InvoicePage = () => {
             link.click();
             link.remove();
             window.URL.revokeObjectURL(url);
-        } catch (error) {
+        } catch {
             showError('Failed to download invoice');
         } finally {
             setDownloading(false);

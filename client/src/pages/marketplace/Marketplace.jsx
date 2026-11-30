@@ -77,23 +77,11 @@ const Marketplace = () => {
             const res = await api.get(endpoint, { params });
             setCourses(res.data.courses);
             setPagination(res.data.pagination);
-        } catch (error) {
+        } catch {
             showError('Failed to load courses');
         } finally {
             setLoading(false);
         }
-    };
-
-    const handleSearch = (e) => {
-        e.preventDefault();
-        const newParams = new URLSearchParams(searchParams);
-        if (searchQuery.trim()) {
-            newParams.set('q', searchQuery.trim());
-        } else {
-            newParams.delete('q');
-        }
-        newParams.set('page', '1');
-        setSearchParams(newParams);
     };
 
     const applyFilters = () => {

@@ -7,7 +7,6 @@ const CourseCard = ({ course }) => {
     const {
         _id,
         title,
-        description,
         thumbnail,
         price,
         originalPrice,

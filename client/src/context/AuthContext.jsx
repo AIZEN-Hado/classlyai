@@ -54,7 +54,7 @@ export const AuthProvider = ({ children }) => {
                     const res = await api.get('/auth/me');
                     setUser(res.data);
                     cacheUser(res.data);
-                } catch (error) {
+                } catch {
                     // Token invalid, clear everything
                     localStorage.removeItem('token');
                     cacheUser(null);

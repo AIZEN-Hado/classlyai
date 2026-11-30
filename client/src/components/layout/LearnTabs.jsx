@@ -20,7 +20,7 @@ const LearnTabs = () => {
             {user && (
                 <div className="bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 sticky top-0 z-10">
                     <div className="container mx-auto px-4 flex gap-1">
-                        {tabs.map(({ to, label, icon: Icon, count }) => (
+                        {tabs.map(({ to, label, count }) => (
                             <NavLink
                                 key={to}
                                 to={to}

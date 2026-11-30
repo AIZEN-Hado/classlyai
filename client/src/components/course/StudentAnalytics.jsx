@@ -23,7 +23,7 @@ const StudentAnalytics = ({ courseId }) => {
             try {
                 const res = await api.get(`/courses/${courseId}/my-analytics`);
                 setData(res.data);
-            } catch (err) {
+            } catch {
                 setError('Failed to load analytics');
             } finally {
                 setLoading(false);
@@ -58,7 +58,6 @@ const StudentAnalytics = ({ courseId }) => {
         color: STATUS_COLORS[name] || FALLBACK_COLORS[i % FALLBACK_COLORS.length]
     }));
 
-    const totalLectures = overview.totalLectures;
     const radius = 54;
     const circumference = 2 * Math.PI * radius;
     const strokeDash = (overview.overallPercent / 100) * circumference;
@@ -73,16 +72,6 @@ const StudentAnalytics = ({ courseId }) => {
                 ))}
             </div>
         );
-    };
-
-    const getActivityConfig = (action) => {
-        if (action?.includes('Completed')) return { icon: FaCheck, color: 'text-emerald-500', bg: 'bg-emerald-50 dark:bg-emerald-500/10' };
-        if (action?.includes('Started') || action?.includes('In Progress')) return { icon: FaPlay, color: 'text-blue-500', bg: 'bg-blue-50 dark:bg-blue-500/10' };
-        if (action?.includes('Quiz')) return { icon: FaClipboardList, color: 'text-blue-500', bg: 'bg-blue-50 dark:bg-blue-500/10' };
-        if (action?.includes('Note')) return { icon: FaPen, color: 'text-amber-500', bg: 'bg-amber-50 dark:bg-amber-500/10' };
-        if (action?.includes('Revision')) return { icon: FaBookmark, color: 'text-blue-500', bg: 'bg-blue-50 dark:bg-blue-500/10' };
-        if (action?.includes('Broadcast') || action?.includes('Lecture Added')) return { icon: FaBullhorn, color: 'text-blue-500', bg: 'bg-blue-50 dark:bg-blue-500/10' };
-        return { icon: FaChartLine, color: 'text-zinc-400', bg: 'bg-zinc-50 dark:bg-zinc-800' };
     };
 
     return (

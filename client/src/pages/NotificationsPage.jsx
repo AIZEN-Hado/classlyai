@@ -37,7 +37,7 @@ const NotificationsPage = () => {
             const res = await api.get(`/notifications?page=${p}&limit=${limit}`);
             setNotifications(res.data.notifications);
             setPagination(res.data.pagination);
-        } catch {} finally {
+        } catch { /* best effort: keep the current state if the request fails */ } finally {
             setLoading(false);
         }
     };
@@ -55,21 +55,21 @@ const NotificationsPage = () => {
         try {
             await api.put('/notifications/mark-all-read');
             setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-        } catch {}
+        } catch { /* best effort: keep the current state if the request fails */ }
     };
 
     const handleMarkRead = async (id) => {
         try {
             await api.put(`/notifications/${id}/read`);
             setNotifications(prev => prev.map(n => n._id === id ? { ...n, read: true } : n));
-        } catch {}
+        } catch { /* best effort: keep the current state if the request fails */ }
     };
 
     const handleDelete = async (id) => {
         try {
             await api.delete(`/notifications/${id}`);
             setNotifications(prev => prev.filter(n => n._id !== id));
-        } catch {}
+        } catch { /* best effort: keep the current state if the request fails */ }
     };
 
     const handleClick = (notif) => {

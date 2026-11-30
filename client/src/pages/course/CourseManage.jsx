@@ -69,7 +69,7 @@ const CourseManage = () => {
         try {
             const res = await api.get(`/courses/${id}/enrolled-students?keyword=${keyword}`);
             setNotifStudentList(res.data || []);
-        } catch {}
+        } catch { /* best effort: keep the current state if the request fails */ }
     };
 
     useEffect(() => {
@@ -358,7 +358,7 @@ const CourseManage = () => {
             setSectionBroadcast({ enabled: false, message: '', priority: 'normal' });
             fetchCourse(true);
             showSuccess(editingSectionId ? 'Section updated' : 'Section added');
-        } catch (error) {
+        } catch {
             showError('Error saving section');
         }
     };
@@ -369,7 +369,7 @@ const CourseManage = () => {
             await api.delete(`/courses/${id}/sections/${sectionId}`);
             fetchCourse(true);
             showSuccess('Section deleted');
-        } catch (error) {
+        } catch {
             showError('Error deleting section');
         }
     };
@@ -430,7 +430,7 @@ const CourseManage = () => {
             await api.delete(`/courses/lectures/${lectureId}`);
             fetchCourse(true);
             showSuccess('Lecture deleted');
-        } catch (error) {
+        } catch {
             showError('Error deleting lecture');
         }
     };
@@ -440,7 +440,7 @@ const CourseManage = () => {
             await api.put(`/courses/${id}/sections/${sectionId}`, { isPublic: !currentStatus });
             fetchCourse(true);
             showSuccess(currentStatus ? 'Section hidden' : 'Section is now Public');
-        } catch (error) {
+        } catch {
             showError('Error updating visibility');
         }
     };
@@ -450,7 +450,7 @@ const CourseManage = () => {
             await api.put(`/courses/lectures/${lectureId}`, { isPublic: !currentStatus });
             fetchCourse(true);
             showSuccess(currentStatus ? 'Lecture hidden' : 'Lecture is now Public');
-        } catch (error) {
+        } catch {
             showError('Error updating visibility');
         }
     };
@@ -468,7 +468,7 @@ const CourseManage = () => {
             const res = await api.put(`/broadcasts/course/${id}/settings`);
             setAllowStudentBroadcasts(res.data.allowStudentBroadcasts);
             showSuccess(res.data.allowStudentBroadcasts ? 'Students can now broadcast' : 'Student broadcasts disabled');
-        } catch (error) {
+        } catch {
             showError('Error updating broadcast settings');
         }
     };
@@ -493,7 +493,7 @@ const CourseManage = () => {
             const res = await api.put(`/courses/${id}/ai-block/${studentId}`);
             fetchCourse(true);
             showSuccess(res.data.blocked ? 'Student tutor access restricted' : 'Student AI access restored');
-        } catch (error) {
+        } catch {
             showError('Failed to update AI block');
         }
     };
@@ -504,7 +504,7 @@ const CourseManage = () => {
             const res = await api.put(`/courses/${id}/toggle-student-ai`);
             fetchCourse(true);
             showSuccess(res.data.allowStudentAI ? 'The local tutor is available to students' : 'Student AI access disabled');
-        } catch (error) {
+        } catch {
             showError('Error updating AI access setting');
         }
     };
@@ -516,7 +516,7 @@ const CourseManage = () => {
             await api.put(`/courses/${id}`, { allowPeerProgress: newValue });
             setCourse({ ...course, allowPeerProgress: newValue });
             showSuccess(newValue ? 'Students can now view peer progress' : 'Peer progress viewing disabled');
-        } catch (err) {
+        } catch {
             showError('Failed to update setting');
         }
     };

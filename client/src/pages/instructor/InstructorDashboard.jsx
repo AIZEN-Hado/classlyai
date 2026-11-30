@@ -37,7 +37,7 @@ const InstructorDashboard = () => {
         try {
             const res = await api.get('/instructor/dashboard');
             setDashboard(res.data);
-        } catch (error) {
+        } catch {
             showError('Failed to load dashboard');
         } finally {
             setLoading(false);
@@ -49,7 +49,7 @@ const InstructorDashboard = () => {
         try {
             const res = await api.get('/instructor/earnings');
             setEarnings(res.data);
-        } catch (error) {
+        } catch {
             showError('Failed to load earnings');
         } finally {
             setEarningsLoading(false);

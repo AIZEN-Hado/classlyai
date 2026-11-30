@@ -16,7 +16,7 @@ const MyPurchases = () => {
         try {
             const res = await api.get('/purchase/my-purchases');
             setPurchases(res.data);
-        } catch (error) {
+        } catch {
             showError('Failed to load purchases');
         } finally {
             setLoading(false);

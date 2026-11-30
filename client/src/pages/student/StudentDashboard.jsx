@@ -1,12 +1,10 @@
-import { useState, useEffect, useContext } from 'react';
+import { useState, useEffect } from 'react';
 import api from '../../api/axios';
 import { Link, useNavigate, useLocation, useOutletContext } from 'react-router-dom';
-import AuthContext from '../../context/AuthContext';
 import { FaBook, FaCheckCircle, FaPlus, FaCog, FaUsers, FaEye, FaEyeSlash, FaTrash, FaGraduationCap, FaChalkboardTeacher, FaRobot, FaArrowRight } from 'react-icons/fa';
 import { showSuccess, showError } from '../../utils/toast';
 
 const StudentDashboard = () => {
-    const { user } = useContext(AuthContext);
     const navigate = useNavigate();
     const location = useLocation();
     const { setCounts } = useOutletContext() || {};

@@ -7,7 +7,8 @@ import AuthContext from '../../context/AuthContext';
 import { FaPlayCircle, FaChevronDown, FaChevronUp, FaArrowLeft, FaClock, FaBars, FaTimes, FaStepBackward, FaStepForward, FaStickyNote, FaSave, FaLock, FaUserGraduate, FaCheckCircle, FaSearch, FaBookmark, FaRegBookmark, FaFolderOpen, FaDownload, FaFilePdf, FaImage, FaFileAlt, FaLink as FaLinkIcon, FaEye, FaBookOpen } from 'react-icons/fa';
 import StatusSelector from '../../components/ui/StatusSelector';
 import LectureSidebarItem from '../../components/course/LectureSidebarItem';
-import TelegramVideo, { isTelegramVideo } from '../../components/course/TelegramVideo';
+import TelegramVideo from '../../components/course/TelegramVideo';
+import { isTelegramVideo } from '../../utils/telegram';
 import Pagination from '../../components/ui/Pagination';
 import { showSuccess, showError, showWarning } from '../../utils/toast';
 
@@ -173,7 +174,7 @@ const CourseView = () => {
         try {
             const res = await api.get(`/courses/lectures/${lectureId}/comments`);
             setComments(res.data);
-        } catch (err) {
+        } catch {
             console.error("Failed to fetch comments");
         }
     };
@@ -357,7 +358,7 @@ const CourseView = () => {
                 }
             }));
             showSuccess('Notes saved');
-        } catch (error) {
+        } catch {
             showError('Failed to save notes');
         } finally {
             setIsSavingNotes(false);
@@ -404,7 +405,7 @@ const CourseView = () => {
                 }
             }));
             showSuccess(markedForRevision ? 'Marked for revision' : 'Removed from revision list');
-        } catch (err) {
+        } catch {
             showError('Failed to update revision mark');
         }
     };
@@ -422,7 +423,7 @@ const CourseView = () => {
             setNewComment('');
             fetchComments(selectedLecture._id);
             showSuccess('Comment posted');
-        } catch (error) {
+        } catch {
             showError('Error posting comment');
         }
     };

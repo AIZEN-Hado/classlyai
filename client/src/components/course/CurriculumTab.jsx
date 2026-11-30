@@ -2,7 +2,6 @@ import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FaEye, FaEyeSlash, FaEdit, FaTrash, FaChevronDown, FaBook, FaClipboardList, FaSearch, FaUserGraduate, FaCheckCircle, FaPlayCircle, FaClock, FaTimes, FaFilter, FaBell } from 'react-icons/fa';
 import api from '../../api/axios';
-import { showSuccess, showError } from '../../utils/toast';
 
 const CurriculumTab = ({
     courseId,
@@ -82,6 +81,8 @@ const CurriculumTab = ({
 
     useEffect(() => {
         if (showStudentSelector) {
+            // The fetch marks the list as loading before it requests data; that is intended.
+            // eslint-disable-next-line react-hooks/set-state-in-effect
             fetchProgressStudentList(debouncedProgressKeyword);
         }
     }, [showStudentSelector, debouncedProgressKeyword]);

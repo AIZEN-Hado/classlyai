@@ -33,7 +33,7 @@ const NotificationBell = () => {
         try {
             const res = await api.get('/notifications/unread-count');
             setUnreadCount(res.data.count);
-        } catch {}
+        } catch { /* best effort: keep the current state if the request fails */ }
     };
 
     // Fetch recent notifications
@@ -42,7 +42,7 @@ const NotificationBell = () => {
         try {
             const res = await api.get('/notifications?limit=10');
             setNotifications(res.data.notifications);
-        } catch {} finally {
+        } catch { /* best effort: keep the current state if the request fails */ } finally {
             setLoading(false);
         }
     };
@@ -81,7 +81,7 @@ const NotificationBell = () => {
             await api.put('/notifications/mark-all-read');
             setUnreadCount(0);
             setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-        } catch {}
+        } catch { /* best effort: keep the current state if the request fails */ }
     };
 
     const handleClick = async (notif) => {
@@ -91,7 +91,7 @@ const NotificationBell = () => {
                 await api.put(`/notifications/${notif._id}/read`);
                 setUnreadCount(prev => Math.max(0, prev - 1));
                 setNotifications(prev => prev.map(n => n._id === notif._id ? { ...n, read: true } : n));
-            } catch {}
+            } catch { /* best effort: keep the current state if the request fails */ }
         }
         setIsOpen(false);
         if (notif.link) navigate(notif.link);
@@ -103,7 +103,7 @@ const NotificationBell = () => {
             await api.delete(`/notifications/${notifId}`);
             setNotifications(prev => prev.filter(n => n._id !== notifId));
             fetchUnreadCount();
-        } catch {}
+        } catch { /* best effort: keep the current state if the request fails */ }
     };
 
     const timeAgo = (date) => {

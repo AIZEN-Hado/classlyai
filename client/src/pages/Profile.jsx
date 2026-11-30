@@ -118,6 +118,7 @@ const ProfileAvatar = ({ src, name, size = 80 }) => {
     const [imgError, setImgError] = useState(false);
 
     // Reset error when src changes so new avatar previews instantly
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     useEffect(() => { setImgError(false); }, [src]);
 
     if (src && !imgError) {

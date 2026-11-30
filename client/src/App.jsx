@@ -75,6 +75,7 @@ const HomePage = () => {
   const [checked, setChecked] = useState(false);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!user) { setChecked(true); return; }
     let cancelled = false;
     api.get('/courses/my/enrolled').then(res => {
